@@ -13,6 +13,12 @@ How beats are found
   MIN_FLUX_RATIO * recent mean), at most once per
   MIN_BEAT_INTERVAL seconds.
 - BPM comes from autocorrelating the recent kick-flux history.
+- BeatTracker then turns those raw onsets into a steady beat: once the
+  onsets agree with the BPM it "locks", predicts each next beat from the
+  tempo, nudges its phase towards onsets that land near a predicted beat,
+  fills in beats the detector missed, and ignores onsets in between.
+  Repeated misses, silence or a clear tempo change drop the lock, and it
+  re-locks on the new song within a few beats.
 """
 
 from __future__ import annotations
@@ -29,11 +35,27 @@ BANDS = {
 }
 KICK_LO, KICK_HI = 30.0, 150.0
 MIN_FLUX_RATIO = 3.0       # flux must be this many times its recent mean
-MIN_BEAT_INTERVAL = 0.28   # seconds; caps detection at ~214 BPM
+MIN_BEAT_INTERVAL = 0.12   # seconds between raw onsets (the tracker filters extras)
 THRESHOLD_SECONDS = 1.5    # history used for the adaptive threshold
 BPM_SECONDS = 8.0          # history used for tempo estimation
 BPM_MIN, BPM_MAX = 70.0, 180.0
 SPECTRUM_BARS = 32
+SILENCE_RMS = 0.003        # below this the input counts as silent
+
+# Beat tracker tuning
+TRACK_MIN_CONF = 0.15      # BPM confidence needed before locking
+LOCK_STREAK = 3            # onsets on a common tempo grid needed to lock
+LOCK_WINDOW = 0.08         # onset spacing must match the BPM this closely to lock
+HIT_WINDOW = 0.18          # onset within this fraction of a beat = a hit
+PHASE_GAIN = 0.35          # how strongly a hit pulls the predicted phase
+PERIOD_GAIN = 0.10         # how strongly a hit adjusts the period
+MAX_STRAYS = 3             # off-grid onsets in a row (new song?) before unlocking
+MAX_MISSES = 6             # predicted beats with no onset before unlocking
+HIT_HISTORY = 8            # recent predicted beats used for the hit rate
+MIN_HIT_RATE = 0.375       # fewer hits than this (song changed?) = unlock
+TEMPO_CHANGE = 0.06        # BPM estimate differing by this much = new tempo
+TEMPO_CHANGE_BEATS = 4     # ...for this many beats in a row
+SILENCE_UNLOCK = 1.5       # seconds of silence before unlocking
 
 
 @dataclass
@@ -45,10 +67,12 @@ class AudioFrame:
     waveform: np.ndarray           # the raw block
     flux: float                    # kick onset strength (this block)
     threshold: float               # adaptive threshold it was compared with
-    beat: bool                     # True on the block a beat was detected
+    beat: bool                     # True on the block of a (tracked) beat
     bpm: float                     # tempo estimate, 0 if unknown
     bpm_confidence: float          # 0..1
     beat_count: int = 0
+    locked: bool = False           # tracker is predicting beats
+    onset: bool = False            # raw detector hit, before tracking
 
 
 @dataclass
@@ -92,6 +116,7 @@ class BeatDetector:
         self._beat_count = 0
         self._bpm = 0.0
         self._bpm_conf = 0.0
+        self.tracker = BeatTracker(block_seconds=1.0 / self.fps)
 
     def process(self, block: np.ndarray) -> AudioFrame:
         block = np.asarray(block, dtype=np.float32).reshape(-1)
@@ -126,16 +151,21 @@ class BeatDetector:
         self._flux_hist.append(flux)
         self._bpm_hist.append(flux)
 
-        beat = False
+        onset = False
         above = flux > threshold
         if above and not self._above and t - self._last_beat_t >= MIN_BEAT_INTERVAL:
-            beat = True
+            onset = True
             self._last_beat_t = t
-            self._beat_count += 1
         self._above = above
 
         if self._blocks % max(1, int(self.fps / 4)) == 0:  # ~4x per second
             self._estimate_bpm()
+
+        rms = float(np.sqrt(np.mean(block ** 2)))
+        beat = self.tracker.update(t, onset, self._bpm, self._bpm_conf,
+                                   silent=rms < SILENCE_RMS)
+        if beat:
+            self._beat_count += 1
 
         power = mag ** 2
         bands = {k: self._band_gain[k](float(np.sqrt(power[m].sum())))
@@ -147,22 +177,25 @@ class BeatDetector:
 
         return AudioFrame(
             time=t,
-            rms=float(np.sqrt(np.mean(block ** 2))),
+            rms=rms,
             bands=bands,
             spectrum=np.clip(bars, 0.0, 1.0),
             waveform=block,
             flux=flux,
             threshold=threshold,
             beat=beat,
+            onset=onset,
             bpm=self._bpm,
             bpm_confidence=self._bpm_conf,
             beat_count=self._beat_count,
+            locked=self.tracker.locked,
         )
 
     def _estimate_bpm(self) -> None:
         if len(self._bpm_hist) < self._bpm_hist.maxlen // 2:
             return
-        x = np.fromiter(self._bpm_hist, dtype=np.float64)
+        # sqrt compresses loud one-off hits so the regular pulse dominates.
+        x = np.sqrt(np.fromiter(self._bpm_hist, dtype=np.float64))
         x = x - x.mean()
         energy = float(np.dot(x, x))
         if energy <= 1e-9:
@@ -177,7 +210,9 @@ class BeatDetector:
         bpms = 60.0 * self.fps / lags
         # Gentle preference for typical dance tempos to avoid half/double errors.
         weight = np.exp(-0.5 * (np.log2(bpms / 125.0) / 0.6) ** 2)
-        scores = ac[lo:hi] * weight
+        # Comb: a true beat period also correlates at twice the lag.
+        lags2 = np.minimum(2 * lags, ac.size - 1)
+        scores = (ac[lo:hi] + 0.5 * ac[lags2]) * weight
         i = int(np.argmax(scores))
         # Parabolic interpolation for sub-block lag precision.
         lag = float(lags[i])
@@ -188,3 +223,133 @@ class BeatDetector:
                 lag += 0.5 * (a - c) / denom
         self._bpm = 60.0 * self.fps / lag
         self._bpm_conf = float(np.clip(ac[lags[i]], 0.0, 1.0))
+
+
+class BeatTracker:
+    """Phase-locked beat prediction on top of raw onsets.
+
+    Searching: raw onsets pass straight through as beats. When an onset
+    has earlier onsets one and two BPM periods before it, it locks.
+    Locked: beats are emitted at predicted times (last beat + period).
+    Onsets near a predicted beat correct the phase and period; onsets
+    elsewhere are ignored; predicted beats with no onset are still
+    emitted (the flywheel), up to MAX_MISSES in a row.
+    """
+
+    def __init__(self, block_seconds: float) -> None:
+        self.block = block_seconds
+        self.locked = False
+        self.period = 0.0
+        self.next_beat = 0.0
+        self.last_beat = -1e9
+        self._hit_last = False     # an onset matched the last emitted beat
+        self._hit_next = False     # an onset matched the upcoming beat early
+        self._misses = 0
+        self._hits: deque[bool] = deque(maxlen=HIT_HISTORY)
+        self._streak = 0
+        self._strays = 0
+        self._recent: deque[float] = deque()
+        self._last_onset = None
+        self._tempo_disagree = 0
+        self._silent_since = None
+
+    def _unlock(self) -> None:
+        self.locked = False
+        self._streak = 0
+        self._misses = 0
+        self._strays = 0
+        self._hits.clear()
+        self._tempo_disagree = 0
+
+    def update(self, t: float, onset: bool, bpm: float, conf: float,
+               silent: bool = False) -> bool:
+        est = 60.0 / bpm if bpm > 0 and conf >= TRACK_MIN_CONF else 0.0
+
+        # Silence (song gap / paused): stop predicting after a while.
+        if silent:
+            if self._silent_since is None:
+                self._silent_since = t
+            if self.locked and t - self._silent_since > SILENCE_UNLOCK:
+                self._unlock()
+        else:
+            self._silent_since = None
+
+        if not self.locked:
+            return self._search(t, onset, est)
+        return self._track(t, onset, est)
+
+    def _search(self, t: float, onset: bool, est: float) -> bool:
+        if not onset:
+            return False
+        self._recent.append(t)
+        while self._recent and self._recent[0] < t - 4.0:
+            self._recent.popleft()
+        if est:
+            # Lock when earlier onsets sit on the same grid: one near each
+            # of t - T, t - 2T, ... (extra off-beat onsets don't matter).
+            tol = LOCK_WINDOW * est
+            on_grid = all(any(abs(t - k * est - r) < tol for r in self._recent)
+                          for k in range(1, LOCK_STREAK))
+            if on_grid:
+                self.locked = True
+                self.period = est
+                self.next_beat = t + est
+                self._hit_last, self._hit_next = True, False
+                self._misses = 0
+                self._hits.clear()
+        self._last_onset = t
+        self.last_beat = t
+        return True
+
+    def _track(self, t: float, onset: bool, est: float) -> bool:
+        T = self.period
+        if onset:
+            self._last_onset = t
+            since = (t - self.last_beat) / T
+            if since < HIT_WINDOW and not self._hit_last:
+                # Late hit on the beat we already emitted.
+                err = t - self.last_beat
+                self.next_beat += PHASE_GAIN * err
+                self.period += PERIOD_GAIN * err
+                self._hit_last = True
+            elif since > 1 - HIT_WINDOW and not self._hit_next:
+                # Early hit on the upcoming beat.
+                err = t - self.next_beat
+                self.next_beat += PHASE_GAIN * err
+                self.period += PERIOD_GAIN * err
+                self._hit_next = True
+            else:
+                # Off-beat onset: ignored, but many in a row means the
+                # music no longer fits our grid.
+                self._strays += 1
+                if self._strays >= MAX_STRAYS:
+                    self._unlock()
+                    return self._search(t, onset, est)
+            if self._hit_last or self._hit_next:
+                self._strays = 0
+
+        if t + self.block / 2 < self.next_beat:
+            return False
+
+        # Emit the predicted beat.
+        self._misses = 0 if self._hit_last else self._misses + 1
+        self._hits.append(self._hit_last)
+        self.last_beat = self.next_beat
+        self._hit_last, self._hit_next = self._hit_next, False
+        if est:
+            # Follow slow tempo drift; detect real tempo changes, but
+            # ignore the estimate flipping to double/half time.
+            rel = est / self.period
+            octave = min(abs(rel - 2.0), abs(rel - 0.5)) < TEMPO_CHANGE
+            if abs(rel - 1.0) < TEMPO_CHANGE:
+                self.period += 0.1 * (est - self.period)
+                self._tempo_disagree = 0
+            elif not octave:
+                self._tempo_disagree += 1
+        self.next_beat = self.last_beat + self.period
+        poor = (len(self._hits) == HIT_HISTORY
+                and sum(self._hits) < MIN_HIT_RATE * HIT_HISTORY)
+        if (self._misses >= MAX_MISSES or poor
+                or self._tempo_disagree >= TEMPO_CHANGE_BEATS):
+            self._unlock()
+        return True

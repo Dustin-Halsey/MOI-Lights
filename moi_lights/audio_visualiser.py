@@ -71,6 +71,7 @@ class AudioVisualiser(tk.Tk):
         self.peaks = np.zeros(SPECTRUM_BARS)
         self.flux_hist: deque = deque()
         self.beat_times: deque = deque()
+        self.onset_times: deque = deque()
         self.last_data = time.monotonic()
         self.last_tick = time.monotonic()
         self.universe = Universe()
@@ -146,7 +147,7 @@ class AudioVisualiser(tk.Tk):
         self.onset = tk.Canvas(self, width=916, height=150, bg=PANEL, highlightthickness=0)
         self.onset.pack(padx=8, pady=8)
         self.onset.create_text(8, 6, anchor="nw", fill=DIM, font=("TkDefaultFont", 9),
-                               text=f"Kick onset (white) vs threshold (red dashed), beats marked; last {HISTORY_SECONDS:.0f} s")
+                               text=f"Kick onset (white) vs threshold (red dashed). Grey ticks = raw hits, red lines = tracked beats; last {HISTORY_SECONDS:.0f} s")
         self.flux_line = self.onset.create_line(0, 150, 1, 150, fill=FG)
         self.thr_line = self.onset.create_line(0, 150, 1, 150, fill=BEAT, dash=(4, 3))
         self.beat_marks: list[int] = []
@@ -235,6 +236,7 @@ class AudioVisualiser(tk.Tk):
         self.detector = BeatDetector(source.sample_rate, source.block_size, self.sens_var.get())
         self.flux_hist.clear()
         self.beat_times.clear()
+        self.onset_times.clear()
         self.frame = None
         self.last_data = time.monotonic()
         label = next((k for k, v in SOURCES.items() if isinstance(source, v)), "WAV file...")
@@ -284,6 +286,8 @@ class AudioVisualiser(tk.Tk):
                 self.flux_hist.append((f.time, f.flux, f.threshold))
                 if f.beat:
                     self.beat_times.append(f.time)
+                if f.onset:
+                    self.onset_times.append(f.time)
         if got:
             self.last_data = time.monotonic()
         if beat:
@@ -334,7 +338,9 @@ class AudioVisualiser(tk.Tk):
         self.lamp.itemconfigure(self.bpm_text, text=f"{f.bpm:5.1f} BPM" if f.bpm else "--- BPM",
                                 fill=FG if conf > 0.2 else DIM)
         self.lamp.itemconfigure(self.info_text,
-                                text=f"confidence {conf:.0%}   beats {f.beat_count}")
+                                text=("LOCKED" if f.locked else "searching...")
+                                + f"   conf {conf:.0%}",
+                                fill="#7fd4a0" if f.locked else DIM)
         # spectrum
         h = 200
         self.peaks = np.maximum(self.peaks * 0.97, f.spectrum)
@@ -361,6 +367,8 @@ class AudioVisualiser(tk.Tk):
             self.flux_hist.popleft()
         while self.beat_times and self.beat_times[0] < now - HISTORY_SECONDS:
             self.beat_times.popleft()
+        while self.onset_times and self.onset_times[0] < now - HISTORY_SECONDS:
+            self.onset_times.popleft()
         if len(self.flux_hist) > 2:
             arr = np.array(self.flux_hist)
             thr = np.where(np.isfinite(arr[:, 2]), arr[:, 2], 0.0)
@@ -371,9 +379,12 @@ class AudioVisualiser(tk.Tk):
         for m in self.beat_marks:
             self.onset.delete(m)
         self.beat_marks = []
+        for ot in self.onset_times:
+            x = 916 - (now - ot) / HISTORY_SECONDS * 916
+            self.beat_marks.append(self.onset.create_line(x, 130, x, 150, fill=DIM, width=2))
         for bt in self.beat_times:
             x = 916 - (now - bt) / HISTORY_SECONDS * 916
-            self.beat_marks.append(self.onset.create_line(x, 22, x, 150, fill=BEAT, width=2))
+            self.beat_marks.append(self.onset.create_line(x, 22, x, 128, fill=BEAT, width=2))
         # light preview: simulate the fixtures from the DMX values we send
         t = time.monotonic()
         for fx, (cx, dot) in zip(self.fixtures, self.light_dots):
