@@ -6,8 +6,9 @@ Run with:  python run_audio_visualiser.py            (loopback: what's playing)
            python run_audio_visualiser.py --wav song.wav
 
 Shows the spectrum, bass/mid/high levels, waveform, the kick onset
-signal against its adaptive threshold, detected beats and BPM, plus a
-7-light preview that flashes on each beat.
+signal against its adaptive threshold, detected beats and BPM. The
+light show (moi_lights/show.py) turns beats into DMX values, previewed
+in the bottom strip and, once connected, sent to the real lights.
 """
 
 from __future__ import annotations
@@ -25,6 +26,10 @@ import numpy as np
 from .audio import (AudioSource, DemoSource, LoopbackSource, MicSource,
                     WavSource)
 from .beat import SPECTRUM_BARS, AudioFrame, BeatDetector
+from .dmx import Universe, build_fixtures
+from .dmx_output import ADAPTER_TYPES, DmxOutput, guess_adapter, list_ports
+from .fixture_model import output_colour
+from .show import EFFECTS, LightShow
 
 FRAME_MS = 30
 BG = "#111216"
@@ -67,6 +72,11 @@ class AudioVisualiser(tk.Tk):
         self.flux_hist: deque = deque()
         self.beat_times: deque = deque()
         self.last_data = time.monotonic()
+        self.last_tick = time.monotonic()
+        self.universe = Universe()
+        self.show = LightShow(self.universe)
+        self.fixtures = build_fixtures()[:7]  # row 2 mirrors row 1
+        self.output: DmxOutput | None = None
 
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -91,6 +101,8 @@ class AudioVisualiser(tk.Tk):
         self.sens_label.pack(side="left", padx=4)
         self.status = ttk.Label(top, text="", style="Dark.TLabel", foreground=DIM)
         self.status.pack(side="left", padx=12)
+
+        self._build_output_bar()
 
         row = tk.Frame(self, bg=BG)
         row.pack(fill="x", padx=8)
@@ -142,12 +154,78 @@ class AudioVisualiser(tk.Tk):
         # Light preview
         self.lights = tk.Canvas(self, width=916, height=80, bg=PANEL, highlightthickness=0)
         self.lights.pack(padx=8, pady=(0, 8))
-        self.lights.create_text(8, 6, anchor="nw", text="Light preview: flashes on beat, colour steps each beat, bass sets size",
+        self.lights.create_text(8, 6, anchor="nw", text="Light preview: exactly what is sent to the 7 fixture addresses (row 2 mirrors row 1)",
                                 fill=DIM, font=("TkDefaultFont", 9))
         self.light_dots = []
         for i in range(7):
             cx = 916 / 7 * (i + 0.5)
             self.light_dots.append((cx, self.lights.create_oval(cx - 22, 28, cx + 22, 72, fill="#000", outline="#333")))
+
+    def _build_output_bar(self) -> None:
+        bar = ttk.Frame(self, padding=(8, 0, 8, 8), style="Dark.TFrame")
+        bar.pack(fill="x")
+        ttk.Label(bar, text="Effect:", style="Dark.TLabel").pack(side="left")
+        self.effect_var = tk.StringVar(value=self.show.effect)
+        eff = ttk.Combobox(bar, textvariable=self.effect_var, values=EFFECTS,
+                           state="readonly", width=8)
+        eff.pack(side="left", padx=6)
+        eff.bind("<<ComboboxSelected>>",
+                 lambda _e: setattr(self.show, "effect", self.effect_var.get()))
+        ttk.Label(bar, text="Brightness", style="Dark.TLabel").pack(side="left", padx=(12, 4))
+        self.bright_var = tk.DoubleVar(value=100)
+        ttk.Scale(bar, from_=0, to=100, variable=self.bright_var, length=120,
+                  command=lambda v: setattr(self.show, "brightness", float(v) / 100)
+                  ).pack(side="left")
+        ttk.Label(bar, text="DMX port:", style="Dark.TLabel").pack(side="left", padx=(20, 4))
+        self.port_var = tk.StringVar()
+        self.port_combo = ttk.Combobox(bar, textvariable=self.port_var, width=9,
+                                       state="readonly", postcommand=self._refresh_ports)
+        self.port_combo.pack(side="left")
+        self.port_combo.bind("<<ComboboxSelected>>", self._port_chosen)
+        self.adapter_var = tk.StringVar(value="open")
+        ttk.Combobox(bar, textvariable=self.adapter_var, values=ADAPTER_TYPES,
+                     width=5, state="readonly").pack(side="left", padx=4)
+        self.connect_btn = ttk.Button(bar, text="Connect lights", command=self._toggle_output)
+        self.connect_btn.pack(side="left", padx=4)
+        self.out_status = ttk.Label(bar, text="Lights not connected",
+                                    style="Dark.TLabel", foreground=DIM)
+        self.out_status.pack(side="left", padx=8)
+        self._refresh_ports()
+
+    def _refresh_ports(self) -> None:
+        try:
+            ports = [p for p, _ in list_ports()]
+        except ImportError:
+            self.out_status.configure(text="pyserial not installed")
+            return
+        self.port_combo.configure(values=ports)
+        if ports and self.port_var.get() not in ports:
+            self.port_var.set(ports[0])
+            self._port_chosen()
+
+    def _port_chosen(self, _e=None) -> None:
+        if self.port_var.get():
+            self.adapter_var.set(guess_adapter(self.port_var.get()))
+
+    def _toggle_output(self) -> None:
+        if self.output:
+            self.output.stop()
+            self.output = None
+            self.connect_btn.configure(text="Connect lights")
+            self.out_status.configure(text="Disconnected (sent blackout)")
+            return
+        if not self.port_var.get():
+            self.out_status.configure(text="No DMX port found")
+            return
+        try:
+            out = DmxOutput(self.port_var.get(), self.adapter_var.get(),
+                            get_frame=self.universe.as_bytes)
+            out.start()
+        except Exception as exc:
+            self.out_status.configure(text=f"Error: {exc}"[:70])
+            return
+        self.output = out
+        self.connect_btn.configure(text="Disconnect")
 
     # ---- source handling --------------------------------------------
     def _set_source(self, source: AudioSource) -> None:
@@ -183,6 +261,8 @@ class AudioVisualiser(tk.Tk):
             self.detector.sensitivity = s
 
     def _close(self) -> None:
+        if self.output:
+            self.output.stop()
         if self.source:
             self.source.stop()
         self.destroy()
@@ -209,10 +289,27 @@ class AudioVisualiser(tk.Tk):
         if beat:
             self.flash = 1.0
             self.hue = (self.hue + 0.13) % 1.0
+        now = time.monotonic()
+        dt, self.last_tick = now - self.last_tick, now
+        # No audio for a while (paused/stopped): let the lights fade out.
+        live = self.frame if now - self.last_data < 1.0 else None
+        self.show.update(live, beat, dt)
         self._draw()
         self.flash *= 0.85
         self._update_status()
+        self._update_output_status()
         self.after(FRAME_MS, self._tick)
+
+    def _update_output_status(self) -> None:
+        out = self.output
+        if not out:
+            return
+        if out.error:
+            self.out_status.configure(text=f"Error: {out.error}"[:70])
+            self.output = None
+            self.connect_btn.configure(text="Connect lights")
+        else:
+            self.out_status.configure(text=f"Sending to {out.port} ({out.frames_sent} frames)")
 
     def _update_status(self) -> None:
         src = self.source
@@ -277,13 +374,11 @@ class AudioVisualiser(tk.Tk):
         for bt in self.beat_times:
             x = 916 - (now - bt) / HISTORY_SECONDS * 916
             self.beat_marks.append(self.onset.create_line(x, 22, x, 150, fill=BEAT, width=2))
-        # light preview
-        size = 12 + 10 * min(1.0, f.bands["bass"])
-        level = 0.15 + 0.85 * self.flash
-        for i, (cx, dot) in enumerate(self.light_dots):
-            c = colorsys.hsv_to_rgb((self.hue + i * 0.03) % 1.0, 1.0, level)
-            self.lights.coords(dot, cx - size, 50 - size, cx + size, 50 + size)
-            self.lights.itemconfigure(dot, fill=_hex([v * 255 for v in c]))
+        # light preview: simulate the fixtures from the DMX values we send
+        t = time.monotonic()
+        for fx, (cx, dot) in zip(self.fixtures, self.light_dots):
+            rgb = output_colour(self.universe.fixture_values(fx), t)
+            self.lights.itemconfigure(dot, fill=_hex(rgb))
 
 
 def main(argv=None) -> None:
