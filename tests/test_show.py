@@ -5,15 +5,23 @@ from moi_lights.dmx import Universe
 from moi_lights.show import EFFECTS, LightShow
 
 
-def frame(bass=0.5):
-    return AudioFrame(time=0, rms=0.1, bands={"bass": bass, "mid": 0, "high": 0},
+def frame(bass=0.5, rms=0.1):
+    return AudioFrame(time=0, rms=rms, bands={"bass": bass, "mid": 0, "high": 0},
                       spectrum=np.zeros(32), waveform=np.zeros(8), flux=0,
                       threshold=1, beat=False, bpm=0, bpm_confidence=0)
 
 
+def playing_show(u):
+    """A show that has heard music long enough to leave idle white."""
+    show = LightShow(u)
+    for _ in range(40):
+        show.update(frame(), False, 0.03)
+    return show
+
+
 def test_beat_flashes_all_seven_addresses():
     u = Universe()
-    show = LightShow(u)
+    show = playing_show(u)
     show.update(frame(), beat=True, dt=0.03)
     for addr in (1, 17, 33, 49, 65, 81, 97):
         assert u.get(addr) > 240          # dimmer up
@@ -23,7 +31,7 @@ def test_beat_flashes_all_seven_addresses():
 
 def test_flash_decays_between_beats():
     u = Universe()
-    show = LightShow(u)
+    show = playing_show(u)
     show.update(frame(), True, 0.03)
     first = u.get(1)
     for _ in range(20):
@@ -33,7 +41,7 @@ def test_flash_decays_between_beats():
 
 def test_chase_moves_one_fixture_per_beat():
     u = Universe()
-    show = LightShow(u)
+    show = playing_show(u)
     show.effect = "Chase"
     show.update(frame(), True, 0.03)
     assert u.get(1) > 240 and u.get(17) < 40
@@ -48,3 +56,45 @@ def test_all_effects_and_no_audio_run():
         show.effect = e
         show.update(frame(1.0), True, 0.03)
         show.update(None, False, 0.03)
+
+
+def run_for(show, seconds, f, dt=0.03):
+    for _ in range(int(seconds / dt)):
+        show.update(f, False, dt)
+
+
+def is_full_white(u):
+    return all(u.get(a) == 255 and u.get(a + 1) == 255 and u.get(a + 2) == 255
+               and u.get(a + 3) == 255 and u.get(a + 4) == 0
+               for a in (1, 17, 33, 49, 65, 81, 97))
+
+
+def test_starts_white_before_any_music():
+    u = Universe()
+    show = LightShow(u)
+    show.update(None, False, 0.03)
+    assert is_full_white(u)
+
+
+def test_silence_fades_to_full_white_and_holds():
+    u = Universe()
+    show = playing_show(u)
+    assert not is_full_white(u)
+    run_for(show, 2.5, frame(rms=0.0))      # still within the delay
+    assert not show.idle and not is_full_white(u)
+    run_for(show, 1.5, frame(rms=0.0))      # fading up
+    mid = u.get(1)
+    assert 0 < mid < 255
+    run_for(show, 3.0, None)                # no audio at all
+    assert is_full_white(u)
+    run_for(show, 30.0, None)
+    assert is_full_white(u)
+
+
+def test_music_returning_fades_back_to_effect():
+    u = Universe()
+    show = LightShow(u)
+    run_for(show, 1.0, None)
+    assert is_full_white(u)
+    run_for(show, 0.6, frame())
+    assert not show.idle and not is_full_white(u)

@@ -328,6 +328,11 @@ class AudioVisualiser(tk.Tk):
         self.status.configure(text=text[:90])
 
     def _draw(self) -> None:
+        # light preview: simulate the fixtures from the DMX values we send
+        t = time.monotonic()
+        for fx, (cx, dot) in zip(self.fixtures, self.light_dots):
+            rgb = output_colour(self.universe.fixture_values(fx), t)
+            self.lights.itemconfigure(dot, fill=_hex(rgb))
         f = self.frame
         if f is None:
             return
@@ -338,9 +343,10 @@ class AudioVisualiser(tk.Tk):
         self.lamp.itemconfigure(self.bpm_text, text=f"{f.bpm:5.1f} BPM" if f.bpm else "--- BPM",
                                 fill=FG if conf > 0.2 else DIM)
         self.lamp.itemconfigure(self.info_text,
-                                text=("LOCKED" if f.locked else "searching...")
-                                + f"   conf {conf:.0%}",
-                                fill="#7fd4a0" if f.locked else DIM)
+                                text=("No music: lights white" if self.show.idle
+                                      else ("LOCKED" if f.locked else "searching...")
+                                      + f"   conf {conf:.0%}"),
+                                fill="#7fd4a0" if f.locked and not self.show.idle else DIM)
         # spectrum
         h = 200
         self.peaks = np.maximum(self.peaks * 0.97, f.spectrum)
@@ -385,11 +391,6 @@ class AudioVisualiser(tk.Tk):
         for bt in self.beat_times:
             x = 916 - (now - bt) / HISTORY_SECONDS * 916
             self.beat_marks.append(self.onset.create_line(x, 22, x, 128, fill=BEAT, width=2))
-        # light preview: simulate the fixtures from the DMX values we send
-        t = time.monotonic()
-        for fx, (cx, dot) in zip(self.fixtures, self.light_dots):
-            rgb = output_colour(self.universe.fixture_values(fx), t)
-            self.lights.itemconfigure(dot, fill=_hex(rgb))
 
 
 def main(argv=None) -> None:

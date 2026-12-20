@@ -11,6 +11,11 @@ Effects
 - Chase:  each beat lights the next fixture along the row.
 - Bass:   brightness follows the bass level, colour drifts with beats.
 - Strobe: like Pulse, but strobes on big hits (very loud bass).
+
+Idle: when no music is playing (no audio, or level below MUSIC_RMS) for
+IDLE_DELAY seconds, the lights fade to full white over IDLE_FADE_IN
+seconds and hold there. As soon as music is back they fade back into
+the effect over IDLE_FADE_OUT seconds.
 """
 
 from __future__ import annotations
@@ -29,6 +34,11 @@ FLOOR = 0.08             # minimum brightness between beats (0..1)
 STROBE_BASS = 0.95       # bass level (0..1, auto-gained) counted as a big hit
 STROBE_VALUE = 200       # CH5 value used for strobe hits
 
+MUSIC_RMS = 0.005        # input level above this counts as music playing
+IDLE_DELAY = 3.0         # seconds of no music before going white
+IDLE_FADE_IN = 3.0       # seconds to fade up to full white
+IDLE_FADE_OUT = 0.5      # seconds to fade from white back to the effect
+
 
 class LightShow:
     def __init__(self, universe: Universe) -> None:
@@ -46,6 +56,12 @@ class LightShow:
         self.chase_pos = -1
         self.strobe_time = 0.0
         self.enabled = True
+        self.idle_mix = 1.0       # 0 = effect, 1 = full white (start white)
+        self._quiet_for = IDLE_DELAY
+
+    @property
+    def idle(self) -> bool:
+        return self.idle_mix > 0.5
 
     def update(self, frame: AudioFrame | None, beat: bool, dt: float) -> None:
         if not self.enabled:
@@ -55,6 +71,13 @@ class LightShow:
         self.flash = [f * decay for f in self.flash]
         bass = min(1.0, frame.bands["bass"]) if frame else 0.0
         strobe = 0
+
+        playing = frame is not None and frame.rms > MUSIC_RMS
+        self._quiet_for = 0.0 if playing else self._quiet_for + dt
+        if self._quiet_for >= IDLE_DELAY:
+            self.idle_mix = min(1.0, self.idle_mix + dt / IDLE_FADE_IN)
+        elif playing:
+            self.idle_mix = max(0.0, self.idle_mix - dt / IDLE_FADE_OUT)
 
         if beat:
             self.hue = (self.hue + HUE_STEP) % 1.0
@@ -68,7 +91,8 @@ class LightShow:
 
         if self.strobe_time > 0:
             self.strobe_time -= dt
-            strobe = STROBE_VALUE
+            if self.idle_mix < 0.5:
+                strobe = STROBE_VALUE
 
         for i, addr in enumerate(self.addresses):
             if self.effect == "Bass":
@@ -81,8 +105,13 @@ class LightShow:
                 level = FLOOR + (1 - FLOOR) * self.flash[i]
                 hue = self.hue + i * 0.03
             r, g, b = colorsys.hsv_to_rgb(hue % 1.0, 1.0, 1.0)
+            dim = level * self.brightness
+            # Blend towards full white (dimmer and R, G, B all at 255).
+            m = self.idle_mix
+            dim += (1.0 - dim) * m
+            r, g, b = (c + (1.0 - c) * m for c in (r, g, b))
             values = {
-                CH_DIMMER: round(255 * level * self.brightness),
+                CH_DIMMER: round(255 * dim),
                 CH_RED: round(255 * r), CH_GREEN: round(255 * g),
                 CH_BLUE: round(255 * b),
                 CH_STROBE: strobe, CH_MODE: 0, CH_SPEED: 0,
