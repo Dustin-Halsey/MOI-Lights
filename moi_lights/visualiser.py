@@ -20,6 +20,7 @@ from .dmx import (
     CH_RED, CH_SPEED, CH_STROBE, FIXTURES_PER_ROW, ROWS, Fixture, Universe,
     build_fixtures,
 )
+from .dmx_output import ADAPTER_TYPES, DmxOutput, guess_adapter, list_ports
 from .fixture_model import mode_name, output_colour, strobe_hz
 
 FRAME_MS = 33  # ~30 fps
@@ -184,11 +185,82 @@ class Visualiser(tk.Tk):
         ttk.Button(side, text="Blackout (all)", command=self._blackout).pack(
             fill="x", pady=(8, 0))
 
+        self._build_output(side)
+
         dmx = ttk.LabelFrame(side, text="DMX out (first selected)", padding=6)
         dmx.pack(fill="x", pady=(8, 0))
         self.dmx_text = tk.Label(dmx, text="", font=("Courier", 9),
                                  justify="left", anchor="w")
         self.dmx_text.pack(fill="x")
+
+    # ---- physical output --------------------------------------------
+    def _build_output(self, parent) -> None:
+        box = ttk.LabelFrame(parent, text="Physical DMX output", padding=6)
+        box.pack(fill="x", pady=(8, 0))
+        self.port_var = tk.StringVar()
+        self.adapter_var = tk.StringVar(value="open")
+        self.port_combo = ttk.Combobox(box, textvariable=self.port_var,
+                                       width=12, state="readonly")
+        self.port_combo.grid(row=0, column=0, sticky="we")
+        self.port_combo.bind("<<ComboboxSelected>>", self._port_chosen)
+        ttk.Button(box, text="Refresh", width=8,
+                   command=self._refresh_ports).grid(row=0, column=1, padx=(4, 0))
+        ttk.Combobox(box, textvariable=self.adapter_var, values=ADAPTER_TYPES,
+                     width=12, state="readonly").grid(row=1, column=0,
+                                                      sticky="we", pady=4)
+        self.connect_btn = ttk.Button(box, text="Connect", width=8,
+                                      command=self._toggle_output)
+        self.connect_btn.grid(row=1, column=1, padx=(4, 0))
+        self.out_status = ttk.Label(box, text="Not connected", width=26)
+        self.out_status.grid(row=2, column=0, columnspan=2, sticky="w")
+        self.output: DmxOutput | None = None
+        self._refresh_ports()
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+    def _refresh_ports(self) -> None:
+        try:
+            ports = list_ports()
+        except ImportError:
+            self.out_status.configure(text="pyserial not installed")
+            return
+        self._port_desc = dict(ports)
+        self.port_combo.configure(values=[p for p, _ in ports])
+        if ports and self.port_var.get() not in self._port_desc:
+            self.port_var.set(ports[0][0])
+            self._port_chosen()
+        if not ports:
+            self.out_status.configure(text="No serial ports found")
+
+    def _port_chosen(self, _e=None) -> None:
+        port = self.port_var.get()
+        if port:
+            self.adapter_var.set(guess_adapter(port))
+            self.out_status.configure(text=self._port_desc.get(port, "")[:30])
+
+    def _toggle_output(self) -> None:
+        if self.output:
+            self.output.stop()
+            self.output = None
+            self.connect_btn.configure(text="Connect")
+            self.out_status.configure(text="Disconnected (sent blackout)")
+            return
+        port = self.port_var.get()
+        if not port:
+            return
+        try:
+            out = DmxOutput(port, self.adapter_var.get(),
+                            get_frame=self.universe.as_bytes)
+            out.start()
+        except Exception as exc:
+            self.out_status.configure(text=f"Error: {exc}"[:60])
+            return
+        self.output = out
+        self.connect_btn.configure(text="Stop")
+
+    def _close(self) -> None:
+        if self.output:
+            self.output.stop()
+        self.destroy()
 
     def _select(self, ids) -> None:
         self.selected = set()
@@ -271,6 +343,14 @@ class Visualiser(tk.Tk):
                 # outermost first: faintest
                 amount = 0.12 * (n + 1)
                 self.canvas.itemconfigure(glow, fill=_hex(_blend(rgb, bg, amount)))
+        if self.output:
+            if self.output.error:
+                self.out_status.configure(text=f"Error: {self.output.error}"[:60])
+                self.output = None
+                self.connect_btn.configure(text="Connect")
+            else:
+                self.out_status.configure(
+                    text=f"Sending to {self.output.port}: {self.output.frames_sent} frames")
         self.after(FRAME_MS, self._tick)
 
 
