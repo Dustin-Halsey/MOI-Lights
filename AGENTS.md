@@ -1,34 +1,140 @@
-We are building a custom DMX light controller that responds to musical input to adjust the lights to the beat of the music.
+# AGENTS.md
 
-There are 14 lights total, grouped in set of 2.  The lights are fixtured as 2 rows of lights, each with 7 lights.  There is an offset of 16 between each new group of light signals, IE: 1,17,33,49,65,81,97.
+Notes for AI agents (and humans) working on this repo. Read `README.md` first
+for what the project does and how to run it.
 
-The goal is to eventually run the software on a Raspberry Pi.
+## Project brief
 
-Assume for now that we will be faking the music input by playing spotify directly on this computer for testing.
+We are building a custom DMX light controller that responds to musical input
+and adjusts the lights to the beat of the music.
 
-##  The lights are 16 channel:
-- CH1 
-    - 0-255 Color brightness control (this should be used together with CH2, CH3, or CH4).
-- CH2 
-    - 0 Red light off.
-    - 1-255 Red brightness from dark to bright.
-- Ch3
-    - 0 Green light off.
-    - 1-255 Green brightness from dark to bright.
-- CH4
-    - 0 Blue light off.
-    - 1-255 Blue brightness from dark to bright.
-- CH5
-    - 0-7 No strobe flash
-    - 8-255 Strobe flash (from slow to fast), the bigger values, the faster.
-- CH6 
-    - 0-10 Manual control (CH1-CH5).
-    - 11-60 Color selection (colors contorted by CH7).
-    - 61-110 Colors shade (colors contorted by CH7), the bigger values, the faster.
-    - 111-160 Colors pulse transform (speed contorted by CH7) the bigger values, the faster.
-    - 161-210 Color transition (speed contorted by CH7) the bigger values, the faster.
-    - 211-255 Sound activated mode (NOT USED FOR OUR SETUP)
-- CH7
-    - 0-255 Colors selection/colors shade (the bigger values, the faster).
+- There are 14 lights in total, in 2 rows of 7.
+- **Rows are linked:** the light in row 2 receives the same DMX address as the
+  one above it in row 1. Only 7 start addresses are used, 16 apart: 1, 17, 33,
+  49, 65, 81, 97. In code, fixtures #1–7 are row 1 and #8–14 are row 2
+  (`dmx.build_fixtures()`).
+- The goal is to eventually run the software on a Raspberry Pi.
+- For now, music input is faked by playing Spotify on the development laptop.
+  The app captures the default output device by loopback.
+- When no music is playing, the lights should fade to full white and hold it.
+  This is implemented in `show.py`.
 
+## Fixture channels (16-channel mode, only CH1–7 defined)
 
+- CH1: 0–255 overall brightness (dimmer). Use it together with CH2–CH4.
+- CH2: 0 = red off, 1–255 = red from dark to bright.
+- CH3: 0 = green off, 1–255 = green from dark to bright.
+- CH4: 0 = blue off, 1–255 = blue from dark to bright.
+- CH5: 0–7 = no strobe; 8–255 = strobe from slow to fast.
+- CH6 (mode):
+  - 0–10: manual control (CH1–CH5). **The light show always uses this mode.**
+  - 11–60: colour selection (colour picked by CH7).
+  - 61–110: colour shade (CH7 sets it; bigger = faster).
+  - 111–160: colour pulse (speed set by CH7).
+  - 161–210: colour transition (speed set by CH7).
+  - 211–255: sound-activated mode (NOT USED in our setup).
+- CH7: 0–255 colour selection / speed for the CH6 auto modes.
+
+Channel offsets are constants in `moi_lights/dmx.py` (`CH_DIMMER` = 0 …
+`CH_SPEED` = 6, offsets from the fixture's start address).
+
+## Hardware facts (verified on the dev laptop)
+
+- **DMX interface:** a generic FTDI FT232R cable (USB VID:PID 0403:6001,
+  description "USB Serial Port", no DMX brand) on **COM3**. It is an "Open DMX"
+  type: the PC must generate break + start code + 512 bytes at 250 kbaud 8N2.
+  Use adapter type `"open"`. `dmx_test.py COM3 --open` was confirmed working on
+  a real light at address 1.
+- On Windows the send loop runs at about 21 fps rather than the requested 30,
+  because of `time.sleep` granularity. The lights work fine at that rate.
+- **Audio:** loopback of "Speakers (Realtek(R) Audio)" works through the
+  `soundcard` package. Detection on real Spotify music was judged "works well
+  enough" by the owner.
+- **Laptop Python:** **3.8.2, 32-bit**. The project uses a `.venv` in the
+  project folder, which git ignores. Python on the laptop is run as
+  `.venv\Scripts\python`.
+
+## Architecture
+
+Keep these layers separate, so the core can run headless on the Pi:
+
+| Layer | Modules | Rules |
+|---|---|---|
+| Core (no GUI, no hardware) | `dmx.py`, `beat.py`, `show.py`, `fixture_model.py` | Pure Python + numpy. Fully unit-tested. |
+| I/O | `audio.py` (soundcard), `dmx_output.py` (pyserial) | Import optional deps lazily inside functions/threads. Background threads; errors stored in `.error` for the GUI to show. |
+| GUI | `visualiser.py`, `audio_visualiser.py` | tkinter only (stdlib, also on the Pi). Poll queues from a `after()` loop (~30 ms). |
+
+Data flow: `AudioSource.blocks` (queue) → `BeatDetector.process(block)` →
+`AudioFrame` (has `.beat` = tracked beat, `.onset` = raw hit, `.locked`,
+`.bpm`, `.bands`, `.rms`) → `LightShow.update(frame, beat, dt)` writes
+`Universe` → `DmxOutput` thread sends `universe.as_bytes()`.
+
+`AudioFrame.beat` is the **tracked/predicted** beat. Use it for lights, not
+`.onset`.
+
+## Conventions
+
+- **Stay compatible with Python 3.8.** Start every module with
+  `from __future__ import annotations`. Don't use `match`, `X | Y` outside
+  annotations, `list[int]` at runtime, or other 3.9+ syntax.
+- Dependencies live in `requirements.txt` (numpy, soundcard, pyserial). Avoid
+  adding heavy ones, because the code has to install on a 32-bit Windows
+  Python and on a Pi.
+- Put tunable numbers in UPPER_CASE constants at the top of the module, with a
+  comment that gives the unit.
+- Tests use synthetic audio (`audio.demo_signal`, `tests/test_beat._messy`) and
+  never need hardware. Run them with `python -m pytest -q tests`. Add tests
+  for new core behaviour.
+- The Windows checkout uses CRLF line endings (git autocrlf). That's fine.
+  Don't "fix" line endings.
+
+## Gotchas
+
+- **soundcard + COM on Windows:** in the capture worker thread,
+  `import soundcard` must come **before** `_init_com_for_thread()`
+  (`CoInitializeEx`). Otherwise soundcard raises
+  `RuntimeError: Error 0x100000001`. See `audio._SoundcardSource._run`.
+- WASAPI loopback delivers **no data** while nothing is playing. It does not
+  send silence. The GUI treats more than 1 s without blocks as "no audio" and
+  passes `None` to the show, which then goes idle-white.
+- The app starts in white (`LightShow.idle_mix = 1.0`) and only leaves white
+  once music is detected.
+- `dmx_output.DmxOutput.stop()` sends a blackout by default.
+- The preview of CH6 auto modes in `fixture_model.py` is a **guess**. The real
+  fixture's behaviour hasn't been checked against it.
+- Raw onsets are allowed every 0.12 s (`MIN_BEAT_INTERVAL`) on purpose,
+  because the tracker filters out the extras. Don't raise it to "fix" double
+  beats. Tune the tracker instead.
+
+## Workflow with the owner (Dustin)
+
+- **"commit and push" means: commit and push straight to `main`.** This is a
+  standing instruction. Don't use feature branches unless asked. Don't
+  force-push.
+- The working copy lives on the owner's Windows laptop at
+  `C:\Users\dusti\Desktop\01_MOI DJ\2026 Attempt`. Remote:
+  https://github.com/Dustin-Halsey/MOI-Lights.
+- Run commands from the project folder. The owner prefers double-click `.bat`
+  launchers over typing commands.
+- Before handing over a change, run the tests and a short smoke run of the GUI.
+  For hardware or audio features, ask the owner to check the real lights,
+  because an agent can't see them.
+
+## Raspberry Pi notes (not done yet)
+
+- `soundcard` on Linux records the PulseAudio/PipeWire "monitor" source for
+  loopback. On the Pi the audio will probably come from line-in or a mic
+  (`MicSource`).
+- The serial port will be something like `/dev/ttyUSB0`. Add the user to the
+  `dialout` group. FTDI break timing on Linux may need checking with the real
+  lights. If frames glitch, try setting the FTDI `latency_timer` to 1.
+- tkinter works on the Pi, but a headless runner (audio → show → DMX with no
+  GUI) is the likely next step for running without a display.
+
+## Ideas / possible next steps
+
+- A headless `run_show.py` for the Pi, and autostart.
+- Use the linked-row layout for effects, such as left/right sweeps across the 7
+  addresses.
+- Per-song energy detection (build-ups, drops) to switch effects automatically.
+- Save GUI settings (effect, brightness, port, sensitivity) between runs.
