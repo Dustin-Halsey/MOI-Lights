@@ -13,8 +13,8 @@ and adjusts the lights to the beat of the music.
   one above it in row 1. Only 7 start addresses are used, 16 apart: 1, 17, 33,
   49, 65, 81, 97. In code, fixtures #1–7 are row 1 and #8–14 are row 2
   (`dmx.build_fixtures()`).
-- The goal is to eventually run the software on a Raspberry Pi.
-- For now, music input is faked by playing Spotify on the development laptop.
+- The software runs on a Raspberry Pi, and is also tested on the laptop.
+- On the laptop, music input is faked by playing Spotify on the development laptop.
   The app captures the default output device by loopback.
 - When no music is playing, the lights should fade to full white and hold it.
   This is implemented in `show.py`.
@@ -120,20 +120,29 @@ Data flow: `AudioSource.blocks` (queue) → `BeatDetector.process(block)` →
   For hardware or audio features, ask the owner to check the real lights,
   because an agent can't see them.
 
-## Raspberry Pi notes (not done yet)
+## Raspberry Pi
 
-- `soundcard` on Linux records the PulseAudio/PipeWire "monitor" source for
-  loopback. On the Pi the audio will probably come from line-in or a mic
-  (`MicSource`).
-- The serial port will be something like `/dev/ttyUSB0`. Add the user to the
-  `dialout` group. FTDI break timing on Linux may need checking with the real
-  lights. If frames glitch, try setting the FTDI `latency_timer` to 1.
-- tkinter works on the Pi, but a headless runner (audio → show → DMX with no
-  GUI) is the likely next step for running without a display.
+Pi 3+ running Raspberry Pi OS 64-bit with desktop. No screen in normal use, but
+the owner is happy with the windowed app, so there is no separate headless mode.
+**Every change must keep working on both the Windows laptop and the Pi.**
+
+- `pi_setup.sh` installs packages (numpy, pyserial and tkinter come from apt;
+  the venv uses `--system-site-packages`) and writes the autostart entry.
+  `pi_start.sh` runs the app with `--connect` and restarts it after a crash.
+- Music arrives through an aux-to-USB converter. `AutoSource` is the default on
+  Linux: line-in if present, else loopback. Windows still defaults to loopback.
+- When an input is unplugged, Linux silently moves the recording to another
+  device instead of raising an error, so `AutoSource` polls the device list.
+- `soundcard.SoundcardRuntimeWarning` exists only on Windows.
+- The Pi's built-in `/dev/ttyAMA0` / `ttyS0` ports are not the DMX cable.
+  `find_dmx_port()` matches the FTDI USB ID.
+- Drawing is throttled (`MAX_DRAW_SHARE`) so a slow CPU doesn't delay the lights.
+- Not yet checked on the real Pi: FTDI break timing, CPU load, and the desktop
+  starting with no monitor. If DMX frames glitch, try setting the FTDI
+  `latency_timer` to 1.
 
 ## Ideas / possible next steps
 
-- A headless `run_show.py` for the Pi, and autostart.
 - Use the linked-row layout for effects, such as left/right sweeps across the 7
   addresses.
 - Per-song energy detection (build-ups, drops) to switch effects automatically.

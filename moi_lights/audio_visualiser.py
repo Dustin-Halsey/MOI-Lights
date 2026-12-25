@@ -1,6 +1,9 @@
 """Audio input visualiser and beat-detection test bench.
 
-Run with:  python run_audio_visualiser.py            (loopback: what's playing)
+Run with:  python run_audio_visualiser.py            (what's playing; on the Pi,
+                                                      the line-in if there is one)
+           python run_audio_visualiser.py --connect  (also find the DMX cable and
+                                                      connect to the lights)
            python run_audio_visualiser.py --demo     (synthetic 128 BPM loop)
            python run_audio_visualiser.py --mic      (default microphone)
            python run_audio_visualiser.py --wav song.wav
@@ -16,6 +19,7 @@ from __future__ import annotations
 import argparse
 import colorsys
 import queue
+import sys
 import time
 import tkinter as tk
 from collections import deque
@@ -23,11 +27,12 @@ from tkinter import filedialog, ttk
 
 import numpy as np
 
-from .audio import (AudioSource, DemoSource, LoopbackSource, MicSource,
-                    WavSource)
+from .audio import (AudioSource, AutoSource, DemoSource, LoopbackSource,
+                    MicSource, WavSource, default_source)
 from .beat import SPECTRUM_BARS, AudioFrame, BeatDetector
 from .dmx import Universe, build_fixtures
-from .dmx_output import ADAPTER_TYPES, DmxOutput, guess_adapter, list_ports
+from .dmx_output import (ADAPTER_TYPES, DmxOutput, find_dmx_port, guess_adapter,
+                         list_ports)
 from .fixture_model import output_colour
 from .show import EFFECTS, LightShow
 
@@ -40,8 +45,13 @@ ACCENT = "#4da3ff"
 BEAT = "#ff5d5d"
 BAND_COLOURS = {"bass": "#ff5d5d", "mid": "#ffd24d", "high": "#4da3ff"}
 HISTORY_SECONDS = 6.0
+RECONNECT_SECONDS = 3.0   # how often --connect looks for the DMX cable
+AUDIO_RETRY_SECONDS = 5.0 # wait before reopening a failed or stalled input
+MAX_DRAW_SHARE = 1 / 3    # most of the time that drawing may use, so a slow
+                          # computer (the Pi) drops drawings, not light updates
 
 SOURCES = {
+    "Auto (line-in, else loopback)": AutoSource,
     "Loopback (what's playing)": LoopbackSource,
     "Microphone": MicSource,
     "Demo loop (128 BPM)": DemoSource,
@@ -53,7 +63,7 @@ def _hex(rgb) -> str:
 
 
 class AudioVisualiser(tk.Tk):
-    def __init__(self, source: AudioSource) -> None:
+    def __init__(self, source: AudioSource, auto_connect: bool = False) -> None:
         super().__init__()
         self.title("MOI Lights - audio input & beat detection")
         self.configure(bg=BG)
@@ -78,6 +88,10 @@ class AudioVisualiser(tk.Tk):
         self.show = LightShow(self.universe)
         self.fixtures = build_fixtures()[:7]  # row 2 mirrors row 1
         self.output: DmxOutput | None = None
+        self.auto_connect = auto_connect
+        self.next_connect = 0.0
+        self.audio_retry_at: float | None = None
+        self.next_draw = 0.0
 
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -91,7 +105,7 @@ class AudioVisualiser(tk.Tk):
         ttk.Label(top, text="Input:", style="Dark.TLabel").pack(side="left")
         self.source_var = tk.StringVar()
         combo = ttk.Combobox(top, textvariable=self.source_var, state="readonly",
-                             values=[*SOURCES, "WAV file..."], width=26)
+                             values=[*SOURCES, "WAV file..."], width=28)
         combo.pack(side="left", padx=6)
         combo.bind("<<ComboboxSelected>>", self._source_chosen)
         ttk.Label(top, text="Sensitivity", style="Dark.TLabel").pack(side="left", padx=(16, 4))
@@ -179,7 +193,7 @@ class AudioVisualiser(tk.Tk):
                   ).pack(side="left")
         ttk.Label(bar, text="DMX port:", style="Dark.TLabel").pack(side="left", padx=(20, 4))
         self.port_var = tk.StringVar()
-        self.port_combo = ttk.Combobox(bar, textvariable=self.port_var, width=9,
+        self.port_combo = ttk.Combobox(bar, textvariable=self.port_var, width=13,
                                        state="readonly", postcommand=self._refresh_ports)
         self.port_combo.pack(side="left")
         self.port_combo.bind("<<ComboboxSelected>>", self._port_chosen)
@@ -209,6 +223,7 @@ class AudioVisualiser(tk.Tk):
             self.adapter_var.set(guess_adapter(self.port_var.get()))
 
     def _toggle_output(self) -> None:
+        self.auto_connect = False  # a click takes over from --connect
         if self.output:
             self.output.stop()
             self.output = None
@@ -218,6 +233,26 @@ class AudioVisualiser(tk.Tk):
         if not self.port_var.get():
             self.out_status.configure(text="No DMX port found")
             return
+        self._connect()
+
+    def _auto_connect_tick(self, now: float) -> None:
+        """--connect: keep (re)connecting until the DMX cable is there."""
+        if not self.auto_connect or self.output or now < self.next_connect:
+            return
+        self.next_connect = now + RECONNECT_SECONDS
+        try:
+            port = find_dmx_port()
+        except ImportError:
+            self.out_status.configure(text="pyserial not installed")
+            return
+        if port is None:
+            self.out_status.configure(text="Looking for the DMX cable...")
+            return
+        self.port_var.set(port)
+        self._port_chosen()
+        self._connect()
+
+    def _connect(self) -> None:
         try:
             out = DmxOutput(self.port_var.get(), self.adapter_var.get(),
                             get_frame=self.universe.as_bytes)
@@ -239,6 +274,7 @@ class AudioVisualiser(tk.Tk):
         self.onset_times.clear()
         self.frame = None
         self.last_data = time.monotonic()
+        self.audio_retry_at = None
         label = next((k for k, v in SOURCES.items() if isinstance(source, v)), "WAV file...")
         self.source_var.set(label)
         source.start()
@@ -255,6 +291,22 @@ class AudioVisualiser(tk.Tk):
                 self.status.configure(text=f"Could not open file: {exc}")
             return
         self._set_source(SOURCES[choice]())
+
+    def _audio_retry_tick(self, now: float) -> None:
+        """Reopen a live input that failed (e.g. sound system still starting
+        at boot) or, on Linux, stopped delivering (converter unplugged)."""
+        src = self.source
+        if not isinstance(src, (AutoSource, LoopbackSource, MicSource)):
+            return
+        # Windows loopback is silent while nothing plays, so that is no stall.
+        stalled = (sys.platform.startswith("linux")
+                   and now - self.last_data > AUDIO_RETRY_SECONDS)
+        if src.error and self.audio_retry_at is None:
+            self.audio_retry_at = now + AUDIO_RETRY_SECONDS
+        if stalled or (self.audio_retry_at is not None and now >= self.audio_retry_at):
+            src.stop(timeout=0)  # may be stuck waiting for audio
+            self.source = None
+            self._set_source(type(src)())
 
     def _sens_changed(self, _v=None) -> None:
         s = round(self.sens_var.get(), 1)
@@ -298,7 +350,13 @@ class AudioVisualiser(tk.Tk):
         # No audio for a while (paused/stopped): let the lights fade out.
         live = self.frame if now - self.last_data < 1.0 else None
         self.show.update(live, beat, dt)
-        self._draw()
+        self._auto_connect_tick(now)
+        self._audio_retry_tick(now)
+        if now >= self.next_draw:
+            self._draw()
+            self.update_idletasks()
+            done = time.monotonic()
+            self.next_draw = done + (done - now) * (1 / MAX_DRAW_SHARE - 1)
         self.flash *= 0.85
         self._update_status()
         self._update_output_status()
@@ -310,6 +368,7 @@ class AudioVisualiser(tk.Tk):
             return
         if out.error:
             self.out_status.configure(text=f"Error: {out.error}"[:70])
+            out.stop(blackout=False)  # frees the port for a reconnect
             self.output = None
             self.connect_btn.configure(text="Connect lights")
         else:
@@ -398,7 +457,10 @@ def main(argv=None) -> None:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--demo", action="store_true", help="synthetic 128 BPM loop")
     g.add_argument("--mic", action="store_true", help="default microphone")
+    g.add_argument("--loopback", action="store_true", help="what this computer is playing")
     g.add_argument("--wav", metavar="FILE", help="play a .wav file through the detector")
+    p.add_argument("--connect", action="store_true",
+                   help="find the DMX cable and connect to the lights, and reconnect if it drops")
     args = p.parse_args(argv)
     if args.demo:
         source: AudioSource = DemoSource()
@@ -406,9 +468,11 @@ def main(argv=None) -> None:
         source = MicSource()
     elif args.wav:
         source = WavSource(args.wav)
-    else:
+    elif args.loopback:
         source = LoopbackSource()
-    AudioVisualiser(source).mainloop()
+    else:
+        source = default_source()
+    AudioVisualiser(source, auto_connect=args.connect).mainloop()
 
 
 if __name__ == "__main__":

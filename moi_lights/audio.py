@@ -3,7 +3,10 @@
 - LoopbackSource: whatever is playing on the default output device
   (Spotify etc.). Uses the `soundcard` package: WASAPI loopback on
   Windows, the PulseAudio/PipeWire "monitor" source on Linux / the Pi.
-- MicSource: the default microphone / line-in (for the Pi, later).
+- MicSource: the default microphone / line-in.
+- AutoSource: line-in / microphone if one is plugged in, otherwise
+  loopback. The default on the Pi, whose music arrives through an
+  aux-to-USB converter.
 - WavSource: plays a .wav file through the detector in real time
   (silently), handy for repeatable tests.
 - DemoSource: a synthetic 128 BPM kick/hat loop, no hardware needed.
@@ -21,6 +24,7 @@ import numpy as np
 
 SAMPLE_RATE = 44100
 BLOCK_SIZE = 1024  # ~23 ms per block at 44.1 kHz
+INPUT_CHECK_SECONDS = 5.0  # how often AutoSource looks for a new line-in
 
 
 class AudioSource:
@@ -38,10 +42,10 @@ class AudioSource:
         self._thread = threading.Thread(target=self._guarded_run, daemon=True)
         self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 2.0) -> None:
         self._stop.set()
         if self._thread:
-            self._thread.join(timeout=2)
+            self._thread.join(timeout=timeout)
 
     def _put(self, block: np.ndarray) -> None:
         try:
@@ -73,15 +77,27 @@ def _init_com_for_thread() -> None:
 class _SoundcardSource(AudioSource):
     loopback = True
 
+    def _get_loopback(self):
+        import soundcard as sc
+        speaker = sc.default_speaker()
+        self.name = f"Loopback: {speaker.name}"
+        if sys.platform.startswith("linux"):
+            # A USB sound adapter's input and output share a name, so ask
+            # for the output's monitor by its exact id.
+            return sc.get_microphone(id=f"{speaker.id}.monitor", include_loopback=True)
+        return sc.get_microphone(id=str(speaker.name), include_loopback=True)
+
     def _get_mic(self):
         import soundcard as sc
         if self.loopback:
-            speaker = sc.default_speaker()
-            self.name = f"Loopback: {speaker.name}"
-            return sc.get_microphone(id=str(speaker.name), include_loopback=True)
+            return self._get_loopback()
         mic = sc.default_microphone()
         self.name = f"Mic: {mic.name}"
         return mic
+
+    def _should_reopen(self) -> bool:
+        """Checked between blocks: True to pick the input device again."""
+        return False
 
     def _run(self) -> None:
         import warnings
@@ -90,13 +106,16 @@ class _SoundcardSource(AudioSource):
         # switching inputs) still need it, hence the call afterwards.
         import soundcard as sc
         _init_com_for_thread()
-        warnings.filterwarnings("ignore", category=sc.SoundcardRuntimeWarning)
-        mic = self._get_mic()
-        with mic.recorder(samplerate=self.sample_rate, blocksize=self.block_size) as rec:
-            while not self._stop.is_set():
-                data = rec.record(numframes=self.block_size)
-                mono = data.mean(axis=1) if data.ndim == 2 else data
-                self._put(mono.astype(np.float32))
+        warning = getattr(sc, "SoundcardRuntimeWarning", None)  # Windows only
+        if warning:
+            warnings.filterwarnings("ignore", category=warning)
+        while not self._stop.is_set():
+            mic = self._get_mic()
+            with mic.recorder(samplerate=self.sample_rate, blocksize=self.block_size) as rec:
+                while not self._stop.is_set() and not self._should_reopen():
+                    data = rec.record(numframes=self.block_size)
+                    mono = data.mean(axis=1) if data.ndim == 2 else data
+                    self._put(mono.astype(np.float32))
 
 
 class LoopbackSource(_SoundcardSource):
@@ -107,6 +126,65 @@ class LoopbackSource(_SoundcardSource):
 class MicSource(_SoundcardSource):
     name = "Microphone (default input)"
     loopback = False
+
+
+def pick_input(inputs: list, default_id: str | None):
+    """The system's default input if it is a real one, else the first, else None."""
+    for mic in inputs:
+        if mic.id == default_id:
+            return mic
+    return inputs[0] if inputs else None
+
+
+class AutoSource(_SoundcardSource):
+    """Line-in / microphone when there is one, otherwise loopback.
+
+    It keeps checking, so plugging the converter in later, unplugging it,
+    or it starting up slowly after boot all just work. (When an input
+    disappears, Linux quietly moves the recording to another device, so
+    there is no error to react to.)
+    """
+    name = "Auto"
+
+    def __init__(self, sample_rate: int = SAMPLE_RATE, block_size: int = BLOCK_SIZE):
+        super().__init__(sample_rate, block_size)
+        self._input_id: str | None = None  # None while on loopback
+        self._next_check = 0.0
+
+    def _find_input(self):
+        import soundcard as sc
+        inputs = sc.all_microphones(include_loopback=False)
+        for mic in inputs:  # stay on the one in use while it is there
+            if mic.id == self._input_id:
+                return mic
+        if not inputs:
+            return None
+        try:
+            default_id = sc.default_microphone().id
+        except Exception:  # no default set, or it is a loopback monitor
+            default_id = None
+        return pick_input(inputs, default_id)
+
+    def _get_mic(self):
+        self._next_check = time.monotonic() + INPUT_CHECK_SECONDS
+        mic = self._find_input()
+        self._input_id = mic.id if mic else None
+        if mic is None:
+            return self._get_loopback()
+        self.name = f"Line-in: {mic.name}"
+        return mic
+
+    def _should_reopen(self) -> bool:
+        if time.monotonic() < self._next_check:
+            return False
+        self._next_check = time.monotonic() + INPUT_CHECK_SECONDS
+        mic = self._find_input()
+        return (mic.id if mic else None) != self._input_id
+
+
+def default_source() -> AudioSource:
+    """What to listen to when nothing was chosen: loopback on Windows, auto on the Pi."""
+    return AutoSource() if sys.platform.startswith("linux") else LoopbackSource()
 
 
 class _PacedSource(AudioSource):

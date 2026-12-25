@@ -21,20 +21,32 @@ from typing import Callable
 
 UNIVERSE_SIZE = 512
 DEFAULT_FPS = 30.0
+FTDI_CABLE = (0x0403, 0x6001)  # USB vendor:product ID of the DMX cable
 
 ADAPTER_TYPES = ("open", "pro")
 
 
 def list_ports() -> list[tuple[str, str]]:
-    """(device, description) for every serial port, e.g. ("COM3", "USB Serial Port")."""
+    """(device, description) for every serial port, e.g. ("COM3", "USB Serial Port").
+
+    USB ports come first, so the Pi's built-in /dev/ttyAMA0 or /dev/ttyS0
+    is never the default choice ahead of the DMX cable.
+    """
     from serial.tools import list_ports as lp
     out = []
-    for p in sorted(lp.comports(), key=lambda p: p.device):
+    for p in sorted(lp.comports(), key=lambda p: (p.vid is None, p.device)):
         desc = p.description or ""
         if p.vid is not None:
             desc += f" [{p.vid:04X}:{p.pid:04X}]"
         out.append((p.device, desc))
     return out
+
+
+def find_dmx_port() -> str | None:
+    """The port the DMX cable is on (COM3, /dev/ttyUSB0, ...), or None."""
+    from serial.tools import list_ports as lp
+    found = sorted(p.device for p in lp.comports() if (p.vid, p.pid) == FTDI_CABLE)
+    return found[0] if found else None
 
 
 def guess_adapter(port: str) -> str:
@@ -69,15 +81,18 @@ class DmxOutput:
     # ---- lifecycle ---------------------------------------------------
     def open(self) -> None:
         import serial
+        # exclusive: a second copy of the app gets an error instead of
+        # garbling the signal (Windows always behaves like this).
         if self.adapter == "open":
             self._serial = serial.Serial(
                 self.port, baudrate=250000, bytesize=serial.EIGHTBITS,
                 parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_TWO,
-                timeout=1, write_timeout=1)
+                timeout=1, write_timeout=1, exclusive=True)
         else:
             # The Pro's virtual COM port ignores the baud rate.
             self._serial = serial.Serial(self.port, baudrate=57600,
-                                         timeout=1, write_timeout=1)
+                                         timeout=1, write_timeout=1,
+                                         exclusive=True)
         self._serial.reset_output_buffer()
 
     def start(self) -> None:

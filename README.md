@@ -4,8 +4,8 @@ A music-reactive DMX light controller. It listens to whatever is playing on the
 computer, finds the beat, and drives 14 RGB par lights over a USB-to-DMX cable.
 When no music is playing, the lights fade to full white and stay there.
 
-It is written in Python. It runs on Windows today and is meant to move to a
-Raspberry Pi later.
+It is written in Python. The same code runs on the Windows laptop and on a
+Raspberry Pi.
 
 ## Quick start (Windows)
 
@@ -37,6 +37,31 @@ Other entry points (run from the project folder):
 .venv\Scripts\python -m pytest -q tests                  # run the tests
 ```
 
+## Quick start (Raspberry Pi)
+
+Needs Raspberry Pi OS with desktop. In Terminal on the Pi:
+
+```bash
+git clone https://github.com/Dustin-Halsey/MOI-Lights.git ~/MOI-Lights
+cd ~/MOI-Lights
+bash pi_setup.sh
+sudo reboot
+```
+
+After the restart the app opens by itself, listens to the aux-to-USB converter
+and connects to the DMX cable. Both can be plugged in or pulled out at any time.
+With no converter plugged in, it listens to whatever the Pi is playing.
+
+- **Stop it:** close the window. **Start it again:** the MOI Lights desktop icon.
+- **Get the latest version:** `cd ~/MOI-Lights && git pull`, then restart the Pi.
+- **If something is wrong:** look in `~/MOI-Lights/moi_lights.log`, or close the
+  app and run `.venv/bin/python check_audio.py 10` (music input) or
+  `.venv/bin/python dmx_test.py /dev/ttyUSB0 --open` (lights).
+- **Don't start it at power-on:** `rm ~/.config/autostart/moi-lights.desktop`
+
+On either computer, `run_audio_visualiser.py --connect` connects to the lights
+without a click. The Pi uses it; the laptop launchers don't.
+
 ## Hardware
 
 - **Lights:** 14 RGB pars in 2 rows of 7. Each uses 16 DMX channels, of which 7
@@ -46,7 +71,8 @@ Other entry points (run from the project folder):
   0403:6001). It shows up as COM3 on the development laptop. The computer
   generates the DMX signal itself. ENTTEC DMX USB Pro adapters are supported too
   (choose "pro").
-- **Audio:** the default Windows output device is captured by WASAPI loopback,
+- **Audio on the Pi:** an aux-to-USB converter with a line input.
+- **Audio on the laptop:** the default Windows output device is captured by WASAPI loopback,
   so whatever plays through the speakers, such as Spotify, is what the lights
   react to.
 
@@ -77,15 +103,17 @@ moi_lights/
   dmx.py              Fixture layout, channel offsets, 512-channel Universe (no GUI/hardware deps)
   fixture_model.py    Simulates what a fixture shows for given channel values (for on-screen previews)
   dmx_output.py       USB-DMX output: Open DMX (FTDI) and ENTTEC Pro, background send thread
-  audio.py            Audio sources: Loopback, Mic, WAV file, Demo loop
+  audio.py            Audio sources: Auto, Loopback, Mic, WAV file, Demo loop
   beat.py             BeatDetector (onsets, bands, spectrum, BPM) + BeatTracker (beat prediction)
   show.py             LightShow: effects + idle-white logic, writes into a Universe
   visualiser.py       Manual-control GUI (tkinter)
   audio_visualiser.py Main GUI: audio analysis display + light show + DMX connect
 tests/                pytest suite (synthetic audio, no hardware needed)
 run_*.py, *.bat       Entry points / Windows launchers
+pi_setup.sh           One-time Raspberry Pi setup (packages, autostart)
+pi_start.sh           Raspberry Pi launcher (restarts the app if it crashes)
 dmx_test.py           Hardware colour test
-check_audio.py        Headless loopback capture check
+check_audio.py        Headless audio capture check
 ```
 
 ## Tuning

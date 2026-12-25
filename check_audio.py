@@ -1,12 +1,15 @@
-"""Headless check: capture N seconds of loopback audio and print what the detector saw."""
+"""Headless check: capture N seconds of audio and print what the detector saw.
+
+Listens to the same input as the app: loopback on Windows, line-in on the Pi.
+"""
 import sys
 import time
 
-from moi_lights.audio import LoopbackSource
+from moi_lights.audio import default_source
 from moi_lights.beat import BeatDetector
 
 seconds = float(sys.argv[1]) if len(sys.argv) > 1 else 10
-src = LoopbackSource()
+src = default_source()
 det = BeatDetector(src.sample_rate, src.block_size)
 src.start()
 end = time.monotonic() + seconds

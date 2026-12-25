@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 .venv/
+moi_lights.log*
+.moi_lights.lock
