@@ -159,6 +159,7 @@ class AlsaInput:
     """One recording device of a sound card, read directly with `arecord`."""
 
     def __init__(self, card: str, device: int, name: str) -> None:
+        self.card = card
         self.id = f"plughw:CARD={card},DEV={device}"
         self.name = name
         self.buffering = 0  # index into ARECORD_BUFFERING
@@ -208,6 +209,38 @@ def parse_arecord_list(text: str) -> list[AlsaInput]:
     found = re.findall(r"^card \d+: (\S+) \[(.*?)\], device (\d+): .*\[(.*)\]\s*$", text, re.M)
     return [AlsaInput(card, int(dev), f"{card_name}, input {int(dev) + 1} ({dev_name})")
             for card, card_name, dev, dev_name in found]
+
+
+def muted_controls(text: str) -> list[str]:
+    """Recording controls that are off or at zero, from `amixer scontents`."""
+    muted = []
+    for block in text.split("Simple mixer control ")[1:]:
+        for percent, switch in re.findall(
+                r"Capture \d+ \[(\d+)%\](?: \[[^\]]*dB\])?(?: \[(on|off)\])?", block):
+            if int(percent) == 0 or switch == "off":
+                muted.append(block.splitlines()[0].strip())  # e.g. 'Line',0
+                break
+    return muted
+
+
+def unmute_inputs(inputs: list) -> None:
+    """Turn up any recording control that is off, on the cards of `inputs`.
+
+    PipeWire uses only one input of a converter and can switch the others
+    off when the desktop starts. A muted input records perfect silence.
+    """
+    if not shutil.which("amixer"):
+        return
+    env = {**os.environ, "LC_ALL": "C"}
+    for card in {mic.card for mic in inputs if isinstance(mic, AlsaInput)}:
+        result = subprocess.run(["amixer", "-c", card, "scontents"], timeout=5, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        for control in muted_controls(result.stdout.decode(errors="replace")):
+            print(f"{card}: {control} was muted, turning it on", flush=True)
+            for setting in (["100%"], ["cap"]):  # it may have only one of the two
+                subprocess.run(["amixer", "-q", "-c", card, "sset", control, "capture", *setting],
+                               timeout=5, env=env, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
 
 
 def list_inputs() -> list:
@@ -290,6 +323,8 @@ class _InputReader:
             print(f"{self.mic.name}: {self.error}", flush=True)
             if isinstance(self.mic, AlsaInput):  # ask differently next time
                 self.mic.buffering = (self.mic.buffering + 1) % len(ARECORD_BUFFERING)
+                if self._source.using_saved:
+                    save_input(self.mic)
             self.stop()
 
     def stop(self) -> None:
@@ -316,6 +351,7 @@ class AutoSource(_SoundcardSource):
         self._active: _InputReader | None = None
         self._lock = threading.Lock()
         self._next_check = 0.0
+        self.using_saved = False    # only the input found by check_inputs.py
 
     def deliver(self, reader: _InputReader, block: np.ndarray) -> None:
         """Called by every reader with every block; passes on the active one's."""
@@ -355,7 +391,9 @@ class AutoSource(_SoundcardSource):
 
     def _run_inputs(self, inputs: list) -> None:
         """Listen to `inputs` until what is plugged in changes."""
+        unmute_inputs(inputs)
         saved = saved_input(inputs)
+        self.using_saved = saved is not None
         first = saved or pick_input(inputs)
         with self._lock:
             self._readers = [_InputReader(self, mic, n) for n, mic in enumerate(inputs, 1)
@@ -365,6 +403,7 @@ class AutoSource(_SoundcardSource):
             while not self._stop.wait(INPUT_CHECK_SECONDS):
                 if [m.id for m in list_inputs()] != [m.id for m in inputs]:
                     return
+                unmute_inputs(inputs)
                 for r in self._readers:
                     r.check()
                 broken = [r.error for r in self._readers if r.error]

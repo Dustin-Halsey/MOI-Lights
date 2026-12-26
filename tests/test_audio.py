@@ -30,6 +30,26 @@ def test_parse_arecord_list():
     assert audio.parse_arecord_list("") == []
 
 
+SCONTENTS = """Simple mixer control 'PCM',0
+  Capabilities: pvolume pswitch
+  Front Left: Playback 87 [0%] [-65.00dB] [off]
+Simple mixer control 'Line',0
+  Capabilities: cvolume cswitch
+  Capture channels: Front Left - Front Right
+  Limits: Capture 0 - 87
+  Front Left: Capture 0 [0%] [-65.25dB] [off]
+  Front Right: Capture 0 [0%] [-65.25dB] [off]
+Simple mixer control 'Mic',0
+  Capabilities: cvolume cswitch
+  Mono: Capture 87 [100%] [0.00dB] [on]
+"""
+
+
+def test_muted_controls():
+    assert audio.muted_controls(SCONTENTS) == ["'Line',0"]
+    assert audio.muted_controls(SCONTENTS.replace("[off]", "[on]").replace("[0%]", "[40%]")) == []
+
+
 def test_pick_input():
     a, b, line = _mic("a"), _mic("b"), _mic("USB Line In")
     assert audio.pick_input([a, b]) is a

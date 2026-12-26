@@ -141,6 +141,9 @@ the owner is happy with the windowed app, so there is no separate headless mode.
   delivered nothing. `check_inputs.py` (run by `pi_audio_test.sh`) therefore finds
   the input with music, and the arecord buffering that works for it, using the
   app's own recording code, and saves both to `input_device.json` (git-ignored).
+  Tests that pass while the app hears silence point to muting: the test script
+  unmutes first, and PipeWire can mute the unused line-in again at login. The app
+  now unmutes it itself (`unmute_inputs`, every few seconds).
 - Tk canvas lines were very slow on the real Pi (0.5 s for each 916 px graph).
   Draw graphs with numpy into a `PhotoImage` instead. The stats line in
   `moi_lights.log` gives the time per part of the window.
