@@ -154,9 +154,8 @@ the owner is happy with the windowed app, so there is no separate headless mode.
 - The lights run on `LightEngine`'s thread and never wait for the GUI. Drawing is
   also throttled (`MAX_DRAW_SHARE`). Keep analysis and show code out of the GUI.
 - `--connect` prints a stats line a minute, which ends up in `moi_lights.log`.
-- Not yet checked on the real Pi: FTDI break timing, CPU load, and the desktop
-  starting with no monitor. If DMX frames glitch, try setting the FTDI
-  `latency_timer` to 1.
+- Confirmed by the owner on the real Pi (2026-12-25): starts by itself with no
+  monitor, connects to the DMX cable and follows music from the line-in.
 
 ## Ideas / possible next steps
 
