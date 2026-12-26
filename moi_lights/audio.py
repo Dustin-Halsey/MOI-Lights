@@ -26,6 +26,8 @@ SAMPLE_RATE = 44100
 BLOCK_SIZE = 1024  # ~23 ms per block at 44.1 kHz
 MAX_QUEUED_BLOCKS = 20  # ~0.5 s; older audio is dropped so lights never trail far behind
 INPUT_CHECK_SECONDS = 5.0  # how often AutoSource looks for a new line-in
+INPUT_SILENT_SECONDS = 6.0  # silence before AutoSource tries the next input
+INPUT_SILENT_RMS = 0.001   # level (0..1) below which an input counts as silent
 
 
 class AudioSource:
@@ -100,6 +102,9 @@ class _SoundcardSource(AudioSource):
         """Checked between blocks: True to pick the input device again."""
         return False
 
+    def _heard(self, block: np.ndarray) -> None:
+        """Called with every recorded block."""
+
     def _run(self) -> None:
         import warnings
         # Import first: soundcard sets up COM itself on first import and
@@ -116,7 +121,9 @@ class _SoundcardSource(AudioSource):
                 while not self._stop.is_set() and not self._should_reopen():
                     data = rec.record(numframes=self.block_size)
                     mono = data.mean(axis=1) if data.ndim == 2 else data
-                    self._put(mono.astype(np.float32))
+                    mono = mono.astype(np.float32)
+                    self._heard(mono)
+                    self._put(mono)
 
 
 class LoopbackSource(_SoundcardSource):
@@ -130,11 +137,20 @@ class MicSource(_SoundcardSource):
 
 
 def pick_input(inputs: list, default_id: str | None):
-    """The system's default input if it is a real one, else the first, else None."""
+    """A line-in if there is one, else the system's default input, else the
+    first one, else None."""
+    lines = [mic for mic in inputs if "line" in f"{mic.name} {mic.id}".lower()]
+    inputs = lines or inputs
     for mic in inputs:
         if mic.id == default_id:
             return mic
     return inputs[0] if inputs else None
+
+
+def next_input(inputs: list, current_id: str | None):
+    """The input after the current one, going round in a circle."""
+    ids = [mic.id for mic in inputs]
+    return inputs[(ids.index(current_id) + 1) % len(ids)] if current_id in ids else inputs[0]
 
 
 class AutoSource(_SoundcardSource):
@@ -144,6 +160,9 @@ class AutoSource(_SoundcardSource):
     or it starting up slowly after boot all just work. (When an input
     disappears, Linux quietly moves the recording to another device, so
     there is no error to react to.)
+
+    A converter can have several inputs, such as a line-in and a mic
+    socket. While the one in use is silent, it tries the others in turn.
     """
     name = "Auto"
 
@@ -151,6 +170,7 @@ class AutoSource(_SoundcardSource):
         super().__init__(sample_rate, block_size)
         self._input_id: str | None = None  # None while on loopback
         self._next_check = 0.0
+        self._last_sound = 0.0
 
     def _find_input(self):
         import soundcard as sc
@@ -167,6 +187,7 @@ class AutoSource(_SoundcardSource):
         return pick_input(inputs, default_id)
 
     def _get_mic(self):
+        self._last_sound = time.monotonic()
         self._next_check = time.monotonic() + INPUT_CHECK_SECONDS
         mic = self._find_input()
         self._input_id = mic.id if mic else None
@@ -180,7 +201,19 @@ class AutoSource(_SoundcardSource):
             return False
         self._next_check = time.monotonic() + INPUT_CHECK_SECONDS
         mic = self._find_input()
-        return (mic.id if mic else None) != self._input_id
+        if (mic.id if mic else None) != self._input_id:
+            return True
+        if mic and time.monotonic() - self._last_sound > INPUT_SILENT_SECONDS:
+            import soundcard as sc
+            inputs = sc.all_microphones(include_loopback=False)
+            if len(inputs) > 1:
+                self._input_id = next_input(inputs, self._input_id).id
+                return True
+        return False
+
+    def _heard(self, block: np.ndarray) -> None:
+        if float(np.sqrt(np.mean(block ** 2))) > INPUT_SILENT_RMS:
+            self._last_sound = time.monotonic()
 
 
 def default_source() -> AudioSource:

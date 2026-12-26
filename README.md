@@ -117,6 +117,7 @@ tests/                pytest suite (synthetic audio, no hardware needed)
 run_*.py, *.bat       Entry points / Windows launchers
 pi_setup.sh           One-time Raspberry Pi setup (packages, autostart)
 pi_audio_test.sh      Checks that music reaches the Pi through the converter
+list_inputs.py        Lists the sound inputs the app can record from
 pi_start.sh           Raspberry Pi launcher (restarts the app if it crashes)
 dmx_test.py           Hardware colour test
 check_audio.py        Headless audio capture check

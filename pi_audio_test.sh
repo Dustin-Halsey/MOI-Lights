@@ -22,6 +22,10 @@ fi
 # shellcheck disable=SC2001
 echo "$inputs" | sed 's/^\([0-9]*\) \([0-9]*\) /card \1, device \2: /'
 
+echo
+echo "== Inputs the lights app can choose from =="
+"$python" list_inputs.py
+
 if pgrep -f run_audio_visualiser.py >/dev/null; then
     echo
     echo "The lights app is open. Close its window, then run this again."
@@ -73,7 +77,7 @@ PY
 
 while read -r card device name <&3; do
     echo
-    echo "== $name (card $card) =="
+    echo "== $name (card $card, device $device) =="
     # Unmute every control that can record, at full level. Remember any that
     # chooses which socket to record from (such as "PCM Capture Source").
     chooser=
