@@ -15,7 +15,7 @@ user=$(id -un)
 echo "== Installing packages (this can take a few minutes) =="
 sudo apt-get update
 sudo apt-get install -y python3-tk python3-venv python3-numpy python3-serial \
-    python3-cffi libpulse0
+    python3-cffi libpulse0 alsa-utils
 
 echo "== Installing the Python sound library =="
 # System packages supply numpy and pyserial, so nothing is compiled here.

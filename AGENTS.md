@@ -132,12 +132,11 @@ the owner is happy with the windowed app, so there is no separate headless mode.
   `pi_start.sh` runs the app with `--connect` and restarts it after a crash.
 - Music arrives through an aux-to-USB converter. `AutoSource` is the default on
   Linux: line-in if present, else loopback. Windows still defaults to loopback.
-- When an input is unplugged, Linux silently moves the recording to another
-  device instead of raising an error, so `AutoSource` polls the device list.
 - The converter is a Cubilux HLMS-C4 (USB 0bda:4dc7): separate line-in (left
   socket, arrow symbol; use this one), TRRS mic and headphone sockets. ALSA shows
-  two capture devices, so `AutoSource` prefers one with "line" in its name and
-  moves to the next input while the current one is silent.
+  two capture devices, mic = device 0 and line-in = device 1 (confirmed on the
+  Pi), but PipeWire exposes only device 0. So on Linux `AutoSource` records with
+  `arecord` directly and moves on from an input that is silent.
 - The owner's Pi checkout is `~/Desktop/MOI Lights/MOI-Lights` (note the space).
 - `soundcard.SoundcardRuntimeWarning` exists only on Windows.
 - The Pi's built-in `/dev/ttyAMA0` / `ttyS0` ports are not the DMX cable.
