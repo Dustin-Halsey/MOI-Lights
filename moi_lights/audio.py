@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import queue
 import re
@@ -24,6 +25,7 @@ import sys
 import threading
 import time
 import wave
+from pathlib import Path
 
 import numpy as np
 
@@ -33,6 +35,15 @@ MAX_QUEUED_BLOCKS = 20  # ~0.5 s; older audio is dropped so lights never trail f
 INPUT_CHECK_SECONDS = 5.0  # how often AutoSource looks for a new line-in
 INPUT_SILENT_RMS = 0.003   # level (0..1) an input must reach before AutoSource moves to it
 INPUT_LOUDER = 2.0         # ...and how many times louder than the current one it must be
+NO_DATA_SECONDS = 3.0      # an opened input that delivers nothing for this long has failed
+SAVED_INPUT_FILE = Path(__file__).resolve().parent.parent / "input_device.json"
+# Ways to ask arecord for audio, lowest delay first. Not every input
+# works with every one; check_inputs.py finds out which does.
+ARECORD_BUFFERING = (
+    ("--period-time=23000", "--buffer-time=190000"),
+    ("--period-size=512", "--buffer-size=8192"),
+    (),  # arecord's own choice: always worked so far, ~0.1 s more delay
+)
 LEVEL_DECAY = 0.97         # per block: how fast an input's measured level falls (~0.7 s)
 
 
@@ -150,19 +161,19 @@ class AlsaInput:
     def __init__(self, card: str, device: int, name: str) -> None:
         self.id = f"plughw:CARD={card},DEV={device}"
         self.name = name
+        self.buffering = 0  # index into ARECORD_BUFFERING
 
     def recorder(self, samplerate: int, blocksize: int) -> "_AlsaRecorder":
-        return _AlsaRecorder(self.id, samplerate, blocksize)
+        return _AlsaRecorder(self.id, samplerate, ARECORD_BUFFERING[self.buffering])
 
 
 class _AlsaRecorder:
     CHANNELS = 2
 
-    def __init__(self, device: str, samplerate: int, blocksize: int) -> None:
+    def __init__(self, device: str, samplerate: int, buffering: tuple) -> None:
         self._command = [
             "arecord", "-q", "-D", device, "-t", "raw", "-f", "S16_LE",
-            "-c", str(self.CHANNELS), "-r", str(samplerate),
-            f"--period-size={blocksize // 2}", f"--buffer-size={blocksize * 8}"]
+            "-c", str(self.CHANNELS), "-r", str(samplerate), *buffering]
         self._process: subprocess.Popen | None = None
 
     def __enter__(self) -> "_AlsaRecorder":
@@ -210,6 +221,24 @@ def list_inputs() -> list:
     return sc.all_microphones(include_loopback=False)
 
 
+def save_input(mic: AlsaInput) -> None:
+    """Make AutoSource use just this input from now on (see check_inputs.py)."""
+    SAVED_INPUT_FILE.write_text(json.dumps({"id": mic.id, "buffering": mic.buffering}))
+
+
+def saved_input(inputs: list):
+    """The input saved by save_input, if it is plugged in, else None."""
+    try:
+        saved = json.loads(SAVED_INPUT_FILE.read_text())
+        for mic in inputs:
+            if isinstance(mic, AlsaInput) and mic.id == saved["id"]:
+                mic.buffering = int(saved["buffering"]) % len(ARECORD_BUFFERING)
+                return mic
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # nothing saved, or not readable
+    return None
+
+
 def pick_input(inputs: list):
     """A line-in if one is named that way, else the first input, else None."""
     for mic in inputs:
@@ -226,6 +255,7 @@ class _InputReader:
         self.number = number
         self.level = 0.0            # recent loudness, 0..1
         self.error: str | None = None
+        self.last_data = time.monotonic()
         self._source = source
         self._recorder = None
         self._stop = threading.Event()
@@ -245,12 +275,22 @@ class _InputReader:
                     mono = mono.astype(np.float32)
                     rms = float(np.sqrt(np.mean(mono ** 2)))
                     self.level = max(rms, self.level * LEVEL_DECAY)
+                    self.last_data = time.monotonic()
                     src.deliver(self, mono)
         except Exception as exc:
-            if not self._stop.is_set():
+            if not self._stop.is_set() and self.error is None:
                 self.error = f"{type(exc).__name__}: {exc}"
                 print(f"{self.mic.name}: {self.error}", flush=True)
         self.level = 0.0
+
+    def check(self) -> None:
+        """Fail an input that was opened but delivers nothing."""
+        if self.error is None and time.monotonic() - self.last_data > NO_DATA_SECONDS:
+            self.error = "delivers no audio"
+            print(f"{self.mic.name}: {self.error}", flush=True)
+            if isinstance(self.mic, AlsaInput):  # ask differently next time
+                self.mic.buffering = (self.mic.buffering + 1) % len(ARECORD_BUFFERING)
+            self.stop()
 
     def stop(self) -> None:
         self._stop.set()
@@ -263,9 +303,10 @@ class AutoSource(_SoundcardSource):
     """Line-in / microphone when there is one, otherwise loopback.
 
     A converter can have several inputs, such as a line-in and a mic
-    socket. This listens to all of them at once and uses the loudest, so
-    it doesn't matter which one the music is on. It keeps checking what is
-    plugged in, so the converter can come and go.
+    socket. If check_inputs.py has found the one with the music, only that
+    one is used. Otherwise this listens to all of them at once and uses the
+    loudest. It keeps checking what is plugged in, so the converter can
+    come and go.
     """
     name = "Auto"
 
@@ -314,14 +355,18 @@ class AutoSource(_SoundcardSource):
 
     def _run_inputs(self, inputs: list) -> None:
         """Listen to `inputs` until what is plugged in changes."""
-        first = pick_input(inputs)
+        saved = saved_input(inputs)
+        first = saved or pick_input(inputs)
         with self._lock:
-            self._readers = [_InputReader(self, mic, n) for n, mic in enumerate(inputs, 1)]
+            self._readers = [_InputReader(self, mic, n) for n, mic in enumerate(inputs, 1)
+                             if saved in (None, mic)]
             self._activate(next(r for r in self._readers if r.mic is first))
         try:
             while not self._stop.wait(INPUT_CHECK_SECONDS):
                 if [m.id for m in list_inputs()] != [m.id for m in inputs]:
                     return
+                for r in self._readers:
+                    r.check()
                 broken = [r.error for r in self._readers if r.error]
                 if len(broken) == len(self._readers):
                     raise RuntimeError(broken[0])

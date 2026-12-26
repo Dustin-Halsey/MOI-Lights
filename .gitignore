@@ -2,4 +2,5 @@ __pycache__/
 *.pyc
 .venv/
 moi_lights.log*
+input_device.json
 .moi_lights.lock

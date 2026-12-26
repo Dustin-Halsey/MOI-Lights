@@ -65,6 +65,34 @@ def _db(rms: float) -> str:
     return f"{20 * math.log10(max(rms, 1e-5)):.0f} dB"
 
 
+def _plot(image: np.ndarray, ys: np.ndarray, colour: str) -> None:
+    """Draw a line graph into an image (rows, columns, RGB), one y per column."""
+    ys = np.clip(np.nan_to_num(ys), 0, image.shape[0] - 1).astype(int)
+    before = np.concatenate([ys[:1], ys[:-1]])
+    top = np.minimum(ys, before)
+    lengths = np.abs(ys - before) + 1
+    # Rows and columns of every pixel in the vertical run at each column.
+    columns = np.repeat(np.arange(len(ys)), lengths)
+    starts = np.repeat(np.cumsum(lengths) - lengths, lengths)
+    rows = np.repeat(top, lengths) + np.arange(lengths.sum()) - starts
+    image[rows, columns] = _rgb(colour)
+
+
+def _rgb(colour: str) -> tuple[int, int, int]:
+    return int(colour[1:3], 16), int(colour[3:5], 16), int(colour[5:7], 16)
+
+
+def _blank(height: int, width: int) -> np.ndarray:
+    pixel = bytes(_rgb(PANEL))
+    return np.frombuffer(bytearray(pixel * (height * width)), dtype=np.uint8
+                         ).reshape(height, width, 3)
+
+
+def _show(photo: tk.PhotoImage, image: np.ndarray) -> None:
+    h, w = image.shape[:2]
+    photo.configure(data=b"P6 %d %d 255\n" % (w, h) + image.tobytes())
+
+
 def _hex(rgb) -> str:
     return "#%02x%02x%02x" % tuple(int(max(0, min(255, c))) for c in rgb)
 
@@ -144,17 +172,13 @@ class AudioVisualiser(tk.Tk):
         self.info_text = self.lamp.create_text(100, 186, text="", fill=DIM,
                                                font=("TkDefaultFont", 9))
         # Spectrum
+        # The graphs are drawn into images: on the Pi, sending each line and
+        # bar to the screen separately took up to half a second per graph.
         self.spec = tk.Canvas(row, width=520, height=200, bg=PANEL, highlightthickness=0)
+        self.spec_image = self._graph_image(self.spec)
         self.spec.pack(side="left", padx=8)
         self.spec.create_text(8, 8, anchor="nw", text="Spectrum 40 Hz - 16 kHz",
                               fill=DIM, font=("TkDefaultFont", 9))
-        bw = 520 / SPECTRUM_BARS
-        self.bars, self.peak_marks = [], []
-        self.bar_tops = [(-1, -1)] * SPECTRUM_BARS
-        for i in range(SPECTRUM_BARS):
-            x0, x1 = i * bw + 2, (i + 1) * bw - 2
-            self.bars.append(self.spec.create_rectangle(x0, 200, x1, 200, fill=ACCENT, outline=""))
-            self.peak_marks.append(self.spec.create_line(x0, 200, x1, 200, fill=FG))
         # Band meters
         self.bandc = tk.Canvas(row, width=180, height=200, bg=PANEL, highlightthickness=0)
         self.bandc.pack(side="left")
@@ -168,19 +192,16 @@ class AudioVisualiser(tk.Tk):
 
         # Waveform
         self.wave = tk.Canvas(self, width=916, height=90, bg=PANEL, highlightthickness=0)
+        self.wave_image = self._graph_image(self.wave)
         self.wave.pack(padx=8, pady=(8, 0))
         self.wave.create_text(8, 6, anchor="nw", text="Waveform", fill=DIM, font=("TkDefaultFont", 9))
-        self.wave_line = self.wave.create_line(0, 45, 916, 45, fill="#7fd4a0")
 
         # Onset graph
         self.onset = tk.Canvas(self, width=916, height=150, bg=PANEL, highlightthickness=0)
+        self.onset_image = self._graph_image(self.onset)
         self.onset.pack(padx=8, pady=8)
         self.onset.create_text(8, 6, anchor="nw", fill=DIM, font=("TkDefaultFont", 9),
                                text=f"Kick onset (white) vs threshold (red). Grey ticks = raw hits, red lines = tracked beats; last {HISTORY_SECONDS:.0f} s")
-        self.flux_line = self.onset.create_line(0, 150, 1, 150, fill=FG)
-        self.thr_line = self.onset.create_line(0, 150, 1, 150, fill="#b04040")  # solid: dashes are slow on the Pi
-        self.beat_marks: list[int] = []
-        self.onset_marks: list[int] = []
 
         # Light preview
         self.lights = tk.Canvas(self, width=916, height=80, bg=PANEL, highlightthickness=0)
@@ -188,9 +209,18 @@ class AudioVisualiser(tk.Tk):
         self.lights.create_text(8, 6, anchor="nw", text="Light preview: exactly what is sent to the 7 fixture addresses (row 2 mirrors row 1)",
                                 fill=DIM, font=("TkDefaultFont", 9))
         self.light_dots = []
+        self.light_colours: list[str] = []
         for i in range(7):
             cx = 916 / 7 * (i + 0.5)
+            self.light_colours.append("")
             self.light_dots.append((cx, self.lights.create_oval(cx - 22, 28, cx + 22, 72, fill="#000", outline="#333")))
+
+    @staticmethod
+    def _graph_image(canvas: tk.Canvas) -> tk.PhotoImage:
+        """An image filling the canvas, behind anything created after it."""
+        photo = tk.PhotoImage(master=canvas, width=int(canvas["width"]), height=int(canvas["height"]))
+        canvas.create_image(0, 0, anchor="nw", image=photo)
+        return photo
 
     def _build_output_bar(self) -> None:
         bar = ttk.Frame(self, padding=(8, 0, 8, 8), style="Dark.TFrame")
@@ -443,9 +473,11 @@ class AudioVisualiser(tk.Tk):
     def _draw_lights(self) -> None:
         # light preview: simulate the fixtures from the DMX values we send
         t = time.monotonic()
-        for fx, (cx, dot) in zip(self.fixtures, self.light_dots):
-            rgb = output_colour(self.universe.fixture_values(fx), t)
-            self.lights.itemconfigure(dot, fill=_hex(rgb))
+        for i, (fx, (cx, dot)) in enumerate(zip(self.fixtures, self.light_dots)):
+            colour = _hex(output_colour(self.universe.fixture_values(fx), t))
+            if colour != self.light_colours[i]:
+                self.light_colours[i] = colour
+                self.lights.itemconfigure(dot, fill=colour)
 
     def _draw_lamp(self) -> None:
         f = self.frame
@@ -462,17 +494,16 @@ class AudioVisualiser(tk.Tk):
 
     def _draw_spectrum(self) -> None:
         f = self.frame
-        h = 200
+        h, w = 200, 520
         self.peaks = np.maximum(self.peaks * 0.97, f.spectrum)
-        bw = 520 / SPECTRUM_BARS
+        image = _blank(h, w)
+        bw = w / SPECTRUM_BARS
         for i, (v, p) in enumerate(zip(f.spectrum, self.peaks)):
-            x0, x1 = i * bw + 2, (i + 1) * bw - 2
-            top, y = int(h - v * (h - 24)), int(h - p * (h - 24))
-            if (top, y) == self.bar_tops[i]:
-                continue  # nothing moved, so don't redraw it
-            self.bar_tops[i] = (top, y)
-            self.spec.coords(self.bars[i], x0, top, x1, h)
-            self.spec.coords(self.peak_marks[i], x0, y, x1, y)
+            x0, x1 = round(i * bw + 2), round((i + 1) * bw - 2)
+            image[int(h - v * (h - 24)):, x0:x1] = _rgb(ACCENT)
+            y = min(h - 1, int(h - p * (h - 24)))
+            image[y, x0:x1] = _rgb(FG)
+        _show(self.spec_image, image)
 
     def _draw_bands(self) -> None:
         f = self.frame
@@ -483,11 +514,10 @@ class AudioVisualiser(tk.Tk):
 
     def _draw_wave(self) -> None:
         f = self.frame
-        wav = f.waveform
-        idx = np.linspace(0, len(wav) - 1, 200).astype(int)
-        xs = np.linspace(0, 916, 200)
-        ys = 45 - np.clip(wav[idx], -1, 1) * 40
-        self.wave.coords(self.wave_line, *np.column_stack([xs, ys]).ravel())
+        image = _blank(90, 916)
+        idx = np.linspace(0, len(f.waveform) - 1, 916).astype(int)
+        _plot(image, 45 - np.clip(f.waveform[idx], -1, 1) * 40, "#7fd4a0")
+        _show(self.wave_image, image)
 
     def _draw_onset(self) -> None:
         now = self.frame.time
@@ -497,26 +527,21 @@ class AudioVisualiser(tk.Tk):
             self.beat_times.popleft()
         while self.onset_times and self.onset_times[0] < now - HISTORY_SECONDS:
             self.onset_times.popleft()
+        image = _blank(150, 916)
+        columns = np.arange(916)
+        for times, y0, y1, colour in ((self.onset_times, 130, 150, DIM),
+                                      (self.beat_times, 22, 128, BEAT)):
+            for t in times:
+                x = min(914, max(0, int(916 - (now - t) / HISTORY_SECONDS * 916)))
+                image[y0:y1, x:x + 2] = _rgb(colour)
         if len(self.flux_hist) > 2:
             arr = np.array(self.flux_hist)
             thr = np.where(np.isfinite(arr[:, 2]), arr[:, 2], 0.0)
             top = max(arr[:, 1].max(), thr.max(), 0.1) * 1.1
             xs = 916 - (now - arr[:, 0]) / HISTORY_SECONDS * 916
-            self.onset.coords(self.flux_line, *np.column_stack([xs, 145 - arr[:, 1] / top * 120]).ravel())
-            self.onset.coords(self.thr_line, *np.column_stack([xs, 145 - thr / top * 120]).ravel())
-        self._draw_marks(self.onset_marks, self.onset_times, now, 130, 150, DIM)
-        self._draw_marks(self.beat_marks, self.beat_times, now, 22, 128, BEAT)
-
-    def _draw_marks(self, marks: list[int], times, now: float,
-                    y0: int, y1: int, colour: str) -> None:
-        """One vertical line per time, reusing the canvas lines in `marks`."""
-        while len(marks) < len(times):
-            marks.append(self.onset.create_line(0, 0, 0, 0, fill=colour, width=2))
-        while len(marks) > len(times):
-            self.onset.delete(marks.pop())
-        for m, t in zip(marks, times):
-            x = 916 - (now - t) / HISTORY_SECONDS * 916
-            self.onset.coords(m, x, y0, x, y1)
+            _plot(image, 145 - np.interp(columns, xs, thr) / top * 120, "#b04040")
+            _plot(image, 145 - np.interp(columns, xs, arr[:, 1]) / top * 120, FG)
+        _show(self.onset_image, image)
 
 
 def main(argv=None) -> None:

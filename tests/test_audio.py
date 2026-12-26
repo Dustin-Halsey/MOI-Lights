@@ -119,6 +119,32 @@ def test_auto_retries_an_input_that_was_busy(monkeypatch):
         src.stop()
 
 
+def test_saved_input_is_the_only_one_used(monkeypatch, tmp_path):
+    monkeypatch.setattr(audio, "SAVED_INPUT_FILE", tmp_path / "input.json")
+    mic, line = audio.parse_arecord_list(ARECORD_LIST)
+    assert audio.saved_input([mic, line]) is None
+    line.buffering = 2
+    audio.save_input(line)
+    mic, line = audio.parse_arecord_list(ARECORD_LIST)
+    assert audio.saved_input([mic, line]) is line and line.buffering == 2
+    assert audio.saved_input([mic]) is None  # not plugged in
+    audio.SAVED_INPUT_FILE.write_text("nonsense")
+    assert audio.saved_input([mic, line]) is None
+
+
+def test_input_without_data_is_reported(monkeypatch):
+    line = _FakeInput("line", 0.2)
+    line.record = lambda numframes: time.sleep(0.3) or np.zeros((0, 2), np.float32)
+    monkeypatch.setattr(audio, "NO_DATA_SECONDS", 0.1)
+    monkeypatch.setattr(audio, "INPUT_CHECK_SECONDS", 0.15)
+    monkeypatch.setattr(audio, "list_inputs", lambda: [line])
+    src = audio.AutoSource()
+    src.start()
+    _wait_for(lambda: src.error is not None)
+    assert "delivers no audio" in src.error
+    src.stop()
+
+
 def test_default_source_per_platform(monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     assert isinstance(audio.default_source(), audio.LoopbackSource)
