@@ -30,21 +30,12 @@ fi
 
 wav=$(mktemp --suffix=.wav)
 trap 'rm -f "$wav"' EXIT
-while read -r card device name <&3; do
-    echo
-    echo "== $name (card $card) =="
-    # Every control with a capture volume or switch: unmute, full level.
-    amixer -c "$card" scontrols | sed -n "s/^Simple mixer control //p" | while read -r control; do
-        if amixer -c "$card" sget "$control" 2>/dev/null | grep -q 'Capabilities:.*\(cvolume\|cswitch\)'; then
-            amixer -c "$card" sset "$control" capture 100% cap >/dev/null 2>&1 \
-                || amixer -c "$card" sset "$control" cap >/dev/null 2>&1
-            echo "$control:$(amixer -c "$card" sget "$control" | grep -o '\[.*\]' | head -1)"
-        fi
-    done
-    echo "Listening for $SECONDS_EACH seconds, keep the song playing..."
-    recorded=
+
+# listen CARD DEVICE: record from it and say what was heard. Succeeds on a clear signal.
+listen() {
+    local recorded=
     for _ in 1 2 3; do  # the Pi's sound system can hold it for a few seconds
-        if arecord -q -D "plughw:$card,$device" -f S16_LE -r 44100 -c 2 -d "$SECONDS_EACH" "$wav"; then
+        if arecord -q -D "plughw:$1,$2" -f S16_LE -r 44100 -c 2 -d "$SECONDS_EACH" "$wav"; then
             recorded=yes
             break
         fi
@@ -52,7 +43,7 @@ while read -r card device name <&3; do
     done
     if [ -z "$recorded" ]; then
         echo "RESULT: could not record from it (see the error above)."
-        continue
+        return 1
     fi
     "$python" - "$wav" <<'PY'
 import sys
@@ -64,15 +55,59 @@ with wave.open(sys.argv[1]) as w:
     raw = w.readframes(w.getnframes())
 x = np.frombuffer(raw[:len(raw) // 2 * 2], dtype="<i2").astype(float) / 32768
 if x.size == 0:
-    sys.exit("RESULT: nothing was recorded.")
+    print("RESULT: nothing was recorded.")
+    sys.exit(1)
 db = lambda v: 20 * np.log10(max(v, 1e-5))
 loud = db(np.sqrt(np.mean((x - x.mean()) ** 2)))
 print(f"Average {loud:.0f} dB, loudest {db(np.abs(x).max()):.0f} dB (0 is the maximum)")
 if loud > -40:
     print("RESULT: there is a clear signal. This should be the music.")
-elif loud > -55:
+    sys.exit(0)
+if loud > -55:
     print("RESULT: a weak signal. Turn the player up and run this again.")
 else:
     print("RESULT: silence. No music is getting into this input.")
+sys.exit(1)
 PY
+}
+
+while read -r card device name <&3; do
+    echo
+    echo "== $name (card $card) =="
+    # Unmute every control that can record, at full level. Remember any that
+    # chooses which socket to record from (such as "PCM Capture Source").
+    chooser=
+    while read -r control <&4; do
+        info=$(amixer -c "$card" sget "$control" 2>/dev/null)
+        if grep -q 'Capabilities:.*\(cvolume\|cswitch\)' <<< "$info"; then
+            amixer -c "$card" sset "$control" capture 100% cap >/dev/null 2>&1 \
+                || amixer -c "$card" sset "$control" cap >/dev/null 2>&1
+            echo "$control: $(amixer -c "$card" sget "$control" | grep -o '\[.*\]' | head -1)"
+        elif grep -q 'Capabilities:.*enum' <<< "$info" && grep -qi 'source' <<< "$control"; then
+            chooser=$control
+        else
+            echo "$control: not a recording control"
+        fi
+    done 4< <(amixer -c "$card" scontrols | sed -n 's/^Simple mixer control //p')
+
+    echo "Listening for $SECONDS_EACH seconds at a time, keep the song playing..."
+    if [ -z "$chooser" ]; then
+        listen "$card" "$device"
+        continue
+    fi
+    before=$(amixer -c "$card" sget "$chooser" | sed -n "s/^ *Item0: '\(.*\)'.*/\1/p")
+    found=
+    while read -r source <&4; do
+        echo "-- Recording from: $source"
+        amixer -c "$card" sset "$chooser" "$source" >/dev/null 2>&1
+        if listen "$card" "$device"; then
+            found=$source
+            break
+        fi
+    done 4< <(amixer -c "$card" sget "$chooser" | sed -n 's/^ *Items: //p' | grep -o "'[^']*'" | tr -d "'")
+    if [ -n "$found" ]; then
+        echo "The Pi is now set to record from: $found"
+    else
+        amixer -c "$card" sset "$chooser" "$before" >/dev/null 2>&1
+    fi
 done 3<<< "$inputs"
