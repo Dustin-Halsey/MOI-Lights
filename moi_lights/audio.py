@@ -24,6 +24,7 @@ import numpy as np
 
 SAMPLE_RATE = 44100
 BLOCK_SIZE = 1024  # ~23 ms per block at 44.1 kHz
+MAX_QUEUED_BLOCKS = 20  # ~0.5 s; older audio is dropped so lights never trail far behind
 INPUT_CHECK_SECONDS = 5.0  # how often AutoSource looks for a new line-in
 
 
@@ -33,7 +34,7 @@ class AudioSource:
     def __init__(self, sample_rate: int = SAMPLE_RATE, block_size: int = BLOCK_SIZE):
         self.sample_rate = sample_rate
         self.block_size = block_size
-        self.blocks: queue.Queue[np.ndarray] = queue.Queue(maxsize=200)
+        self.blocks: queue.Queue[np.ndarray] = queue.Queue(maxsize=MAX_QUEUED_BLOCKS)
         self.error: str | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -50,7 +51,7 @@ class AudioSource:
     def _put(self, block: np.ndarray) -> None:
         try:
             self.blocks.put_nowait(block)
-        except queue.Full:  # GUI fell behind: drop the oldest block
+        except queue.Full:  # analysis fell behind: drop the oldest block
             try:
                 self.blocks.get_nowait()
             except queue.Empty:

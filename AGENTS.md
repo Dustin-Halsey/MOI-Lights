@@ -61,6 +61,7 @@ Keep these layers separate, so the core can run headless on the Pi:
 | Layer | Modules | Rules |
 |---|---|---|
 | Core (no GUI, no hardware) | `dmx.py`, `beat.py`, `show.py`, `fixture_model.py` | Pure Python + numpy. Fully unit-tested. |
+| Engine | `engine.py` | Own thread: blocks → beats → show. No GUI. |
 | I/O | `audio.py` (soundcard), `dmx_output.py` (pyserial) | Import optional deps lazily inside functions/threads. Background threads; errors stored in `.error` for the GUI to show. |
 | GUI | `visualiser.py`, `audio_visualiser.py` | tkinter only (stdlib, also on the Pi). Poll queues from a `after()` loop (~30 ms). |
 
@@ -95,7 +96,7 @@ Data flow: `AudioSource.blocks` (queue) → `BeatDetector.process(block)` →
   (`CoInitializeEx`). Otherwise soundcard raises
   `RuntimeError: Error 0x100000001`. See `audio._SoundcardSource._run`.
 - WASAPI loopback delivers **no data** while nothing is playing. It does not
-  send silence. The GUI treats more than 1 s without blocks as "no audio" and
+  send silence. The engine treats more than 1 s without blocks as "no audio" and
   passes `None` to the show, which then goes idle-white.
 - The app starts in white (`LightShow.idle_mix = 1.0`) and only leaves white
   once music is detected.
@@ -136,7 +137,9 @@ the owner is happy with the windowed app, so there is no separate headless mode.
 - `soundcard.SoundcardRuntimeWarning` exists only on Windows.
 - The Pi's built-in `/dev/ttyAMA0` / `ttyS0` ports are not the DMX cable.
   `find_dmx_port()` matches the FTDI USB ID.
-- Drawing is throttled (`MAX_DRAW_SHARE`) so a slow CPU doesn't delay the lights.
+- The lights run on `LightEngine`'s thread and never wait for the GUI. Drawing is
+  also throttled (`MAX_DRAW_SHARE`). Keep analysis and show code out of the GUI.
+- `--connect` prints a stats line a minute, which ends up in `moi_lights.log`.
 - Not yet checked on the real Pi: FTDI break timing, CPU load, and the desktop
   starting with no monitor. If DMX frames glitch, try setting the FTDI
   `latency_timer` to 1.

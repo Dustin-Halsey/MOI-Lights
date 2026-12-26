@@ -102,8 +102,9 @@ class BeatDetector:
         self._bands = {k: (freqs >= lo) & (freqs < hi)
                        for k, (lo, hi) in BANDS.items()}
         edges = np.geomspace(40.0, min(16000.0, sample_rate / 2), SPECTRUM_BARS + 1)
-        self._bar_bins = [np.where((freqs >= edges[i]) & (freqs < edges[i + 1]))[0]
-                          for i in range(SPECTRUM_BARS)]
+        # Bar i averages bins _bar_edges[i] up to _bar_edges[i + 1].
+        self._bar_edges = np.searchsorted(freqs, edges)
+        self._bar_sizes = np.maximum(np.diff(self._bar_edges), 1)
         self._prev_mag: np.ndarray | None = None
 
         self._flux_hist: deque[float] = deque(maxlen=max(4, int(THRESHOLD_SECONDS * self.fps)))
@@ -170,8 +171,9 @@ class BeatDetector:
         power = mag ** 2
         bands = {k: self._band_gain[k](float(np.sqrt(power[m].sum())))
                  for k, m in self._bands.items()}
-        bars = np.array([logmag[b].mean() if b.size else 0.0
-                         for b in self._bar_bins], dtype=np.float32)
+        # Differences of a running sum: much faster than 32 separate means.
+        total = np.concatenate([[0.0], np.cumsum(logmag, dtype=np.float64)])
+        bars = (np.diff(total[self._bar_edges]) / self._bar_sizes).astype(np.float32)
         self._spec_gain(float(bars.max()))
         bars = bars / self._spec_gain.peak
 

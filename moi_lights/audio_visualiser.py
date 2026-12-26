@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import argparse
 import colorsys
-import queue
+import math
 import sys
 import time
 import tkinter as tk
@@ -29,10 +29,11 @@ import numpy as np
 
 from .audio import (AudioSource, AutoSource, DemoSource, LoopbackSource,
                     MicSource, WavSource, default_source)
-from .beat import SPECTRUM_BARS, AudioFrame, BeatDetector
+from .beat import SPECTRUM_BARS, AudioFrame
 from .dmx import Universe, build_fixtures
 from .dmx_output import (ADAPTER_TYPES, DmxOutput, find_dmx_port, guess_adapter,
                          list_ports)
+from .engine import LightEngine
 from .fixture_model import output_colour
 from .show import EFFECTS, LightShow
 
@@ -47,8 +48,9 @@ BAND_COLOURS = {"bass": "#ff5d5d", "mid": "#ffd24d", "high": "#4da3ff"}
 HISTORY_SECONDS = 6.0
 RECONNECT_SECONDS = 3.0   # how often --connect looks for the DMX cable
 AUDIO_RETRY_SECONDS = 5.0 # wait before reopening a failed or stalled input
-MAX_DRAW_SHARE = 1 / 3    # most of the time that drawing may use, so a slow
-                          # computer (the Pi) drops drawings, not light updates
+MAX_DRAW_SHARE = 1 / 3    # most of the time that drawing may use, so the
+                          # window stays responsive on a slow computer (the Pi)
+STATS_SECONDS = 60.0      # how often --connect logs how it is running
 
 SOURCES = {
     "Auto (line-in, else loopback)": AutoSource,
@@ -56,6 +58,11 @@ SOURCES = {
     "Microphone": MicSource,
     "Demo loop (128 BPM)": DemoSource,
 }
+
+
+def _db(rms: float) -> str:
+    """Level as text: 0 dB is the loudest possible, music is around -30 to -10."""
+    return f"{20 * math.log10(max(rms, 1e-5)):.0f} dB"
 
 
 def _hex(rgb) -> str:
@@ -74,7 +81,7 @@ class AudioVisualiser(tk.Tk):
         style.configure("Dark.TLabel", background=BG, foreground=FG)
 
         self.source: AudioSource | None = None
-        self.detector: BeatDetector | None = None
+        self.engine: LightEngine | None = None
         self.frame: AudioFrame | None = None
         self.flash = 0.0
         self.hue = 0.0
@@ -83,7 +90,6 @@ class AudioVisualiser(tk.Tk):
         self.beat_times: deque = deque()
         self.onset_times: deque = deque()
         self.last_data = time.monotonic()
-        self.last_tick = time.monotonic()
         self.universe = Universe()
         self.show = LightShow(self.universe)
         self.fixtures = build_fixtures()[:7]  # row 2 mirrors row 1
@@ -92,6 +98,9 @@ class AudioVisualiser(tk.Tk):
         self.next_connect = 0.0
         self.audio_retry_at: float | None = None
         self.next_draw = 0.0
+        self.next_stats = time.monotonic() + STATS_SECONDS
+        self.draws = 0
+        self.draw_seconds = 0.0
 
         self._build()
         self.protocol("WM_DELETE_WINDOW", self._close)
@@ -114,6 +123,10 @@ class AudioVisualiser(tk.Tk):
                   command=self._sens_changed).pack(side="left")
         self.sens_label = ttk.Label(top, text="1.5", width=4, style="Dark.TLabel")
         self.sens_label.pack(side="left", padx=4)
+        self.graphs_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(top, text="Graphs", variable=self.graphs_var, bg=BG, fg=FG,
+                       selectcolor=PANEL, activebackground=BG, activeforeground=FG,
+                       highlightthickness=0).pack(side="left", padx=(8, 0))
         self.status = ttk.Label(top, text="", style="Dark.TLabel", foreground=DIM)
         self.status.pack(side="left", padx=12)
 
@@ -136,6 +149,7 @@ class AudioVisualiser(tk.Tk):
                               fill=DIM, font=("TkDefaultFont", 9))
         bw = 520 / SPECTRUM_BARS
         self.bars, self.peak_marks = [], []
+        self.bar_tops = [(-1, -1)] * SPECTRUM_BARS
         for i in range(SPECTRUM_BARS):
             x0, x1 = i * bw + 2, (i + 1) * bw - 2
             self.bars.append(self.spec.create_rectangle(x0, 200, x1, 200, fill=ACCENT, outline=""))
@@ -161,10 +175,11 @@ class AudioVisualiser(tk.Tk):
         self.onset = tk.Canvas(self, width=916, height=150, bg=PANEL, highlightthickness=0)
         self.onset.pack(padx=8, pady=8)
         self.onset.create_text(8, 6, anchor="nw", fill=DIM, font=("TkDefaultFont", 9),
-                               text=f"Kick onset (white) vs threshold (red dashed). Grey ticks = raw hits, red lines = tracked beats; last {HISTORY_SECONDS:.0f} s")
+                               text=f"Kick onset (white) vs threshold (red). Grey ticks = raw hits, red lines = tracked beats; last {HISTORY_SECONDS:.0f} s")
         self.flux_line = self.onset.create_line(0, 150, 1, 150, fill=FG)
-        self.thr_line = self.onset.create_line(0, 150, 1, 150, fill=BEAT, dash=(4, 3))
+        self.thr_line = self.onset.create_line(0, 150, 1, 150, fill="#b04040")  # solid: dashes are slow on the Pi
         self.beat_marks: list[int] = []
+        self.onset_marks: list[int] = []
 
         # Light preview
         self.lights = tk.Canvas(self, width=916, height=80, bg=PANEL, highlightthickness=0)
@@ -265,10 +280,12 @@ class AudioVisualiser(tk.Tk):
 
     # ---- source handling --------------------------------------------
     def _set_source(self, source: AudioSource) -> None:
+        if self.engine:
+            self.engine.stop()
         if self.source:
             self.source.stop()
         self.source = source
-        self.detector = BeatDetector(source.sample_rate, source.block_size, self.sens_var.get())
+        self.engine = LightEngine(source, self.show, self.sens_var.get())
         self.flux_hist.clear()
         self.beat_times.clear()
         self.onset_times.clear()
@@ -278,6 +295,7 @@ class AudioVisualiser(tk.Tk):
         label = next((k for k, v in SOURCES.items() if isinstance(source, v)), "WAV file...")
         self.source_var.set(label)
         source.start()
+        self.engine.start()
 
     def _source_chosen(self, _event=None) -> None:
         choice = self.source_var.get()
@@ -311,28 +329,25 @@ class AudioVisualiser(tk.Tk):
     def _sens_changed(self, _v=None) -> None:
         s = round(self.sens_var.get(), 1)
         self.sens_label.configure(text=f"{s:.1f}")
-        if self.detector:
-            self.detector.sensitivity = s
+        if self.engine:
+            self.engine.detector.sensitivity = s
 
     def _close(self) -> None:
         if self.output:
             self.output.stop()
+        if self.engine:
+            self.engine.stop()
         if self.source:
             self.source.stop()
         self.destroy()
 
     # ---- animation ---------------------------------------------------
     def _tick(self) -> None:
-        got = False
+        # The lights run on the engine's thread; this only shows its results.
         beat = False
-        if self.source and self.detector:
-            while True:
-                try:
-                    block = self.source.blocks.get_nowait()
-                except queue.Empty:
-                    break
-                got = True
-                f = self.detector.process(block)
+        if self.engine:
+            while self.engine.frames:
+                f = self.engine.frames.popleft()
                 beat |= f.beat
                 self.frame = f
                 self.flux_hist.append((f.time, f.flux, f.threshold))
@@ -340,27 +355,41 @@ class AudioVisualiser(tk.Tk):
                     self.beat_times.append(f.time)
                 if f.onset:
                     self.onset_times.append(f.time)
-        if got:
-            self.last_data = time.monotonic()
+            self.last_data = self.engine.last_data
         if beat:
             self.flash = 1.0
             self.hue = (self.hue + 0.13) % 1.0
         now = time.monotonic()
-        dt, self.last_tick = now - self.last_tick, now
-        # No audio for a while (paused/stopped): let the lights fade out.
-        live = self.frame if now - self.last_data < 1.0 else None
-        self.show.update(live, beat, dt)
         self._auto_connect_tick(now)
         self._audio_retry_tick(now)
         if now >= self.next_draw:
             self._draw()
             self.update_idletasks()
             done = time.monotonic()
+            self.draws += 1
+            self.draw_seconds += done - now
             self.next_draw = done + (done - now) * (1 / MAX_DRAW_SHARE - 1)
         self.flash *= 0.85
         self._update_status()
         self._update_output_status()
+        self._log_stats(now)
         self.after(FRAME_MS, self._tick)
+
+    def _log_stats(self, now: float) -> None:
+        """--connect: one line a minute for moi_lights.log on the Pi."""
+        if now < self.next_stats:
+            return
+        self.next_stats = now + STATS_SECONDS
+        if self.auto_connect and self.engine:
+            s = self.engine.take_stats()
+            print(f"{time.strftime('%H:%M:%S')} {self.source.name}: "
+                  f"loudest {_db(s['max_rms'])}, "
+                  f"audio {s['blocks'] / STATS_SECONDS:.0f} blocks/s, "
+                  f"{s['ms_per_block']:.1f} ms each, backlog up to {s['max_backlog']}; "
+                  f"drawing {self.draws / STATS_SECONDS:.0f}/s, "
+                  f"{1000 * self.draw_seconds / max(1, self.draws):.0f} ms each; "
+                  f"DMX frames {self.output.frames_sent if self.output else 0}", flush=True)
+        self.draws, self.draw_seconds = 0, 0.0
 
     def _update_output_status(self) -> None:
         out = self.output
@@ -378,12 +407,12 @@ class AudioVisualiser(tk.Tk):
         src = self.source
         if src is None:
             return
-        if src.error:
-            text = src.error
+        if src.error or (self.engine and self.engine.error):
+            text = src.error or self.engine.error
         elif time.monotonic() - self.last_data > 1.0:
             text = f"{src.name}: waiting for audio..."
         else:
-            text = src.name
+            text = f"{_db(self.frame.rms) if self.frame else ''}  {src.name}"
         self.status.configure(text=text[:90])
 
     def _draw(self) -> None:
@@ -406,14 +435,19 @@ class AudioVisualiser(tk.Tk):
                                       else ("LOCKED" if f.locked else "searching...")
                                       + f"   conf {conf:.0%}"),
                                 fill="#7fd4a0" if f.locked and not self.show.idle else DIM)
+        if not self.graphs_var.get():
+            return
         # spectrum
         h = 200
         self.peaks = np.maximum(self.peaks * 0.97, f.spectrum)
         bw = 520 / SPECTRUM_BARS
         for i, (v, p) in enumerate(zip(f.spectrum, self.peaks)):
             x0, x1 = i * bw + 2, (i + 1) * bw - 2
-            self.spec.coords(self.bars[i], x0, h - v * (h - 24), x1, h)
-            y = h - p * (h - 24)
+            top, y = int(h - v * (h - 24)), int(h - p * (h - 24))
+            if (top, y) == self.bar_tops[i]:
+                continue  # nothing moved, so don't redraw it
+            self.bar_tops[i] = (top, y)
+            self.spec.coords(self.bars[i], x0, top, x1, h)
             self.spec.coords(self.peak_marks[i], x0, y, x1, y)
         # bands
         for i, (name, item) in enumerate(self.band_bars.items()):
@@ -422,8 +456,8 @@ class AudioVisualiser(tk.Tk):
             self.bandc.coords(item, x + 1, 175 - v * 154, x + 35, 175)
         # waveform
         wav = f.waveform
-        idx = np.linspace(0, len(wav) - 1, 300).astype(int)
-        xs = np.linspace(0, 916, 300)
+        idx = np.linspace(0, len(wav) - 1, 200).astype(int)
+        xs = np.linspace(0, 916, 200)
         ys = 45 - np.clip(wav[idx], -1, 1) * 40
         self.wave.coords(self.wave_line, *np.column_stack([xs, ys]).ravel())
         # onset graph
@@ -441,15 +475,19 @@ class AudioVisualiser(tk.Tk):
             xs = 916 - (now - arr[:, 0]) / HISTORY_SECONDS * 916
             self.onset.coords(self.flux_line, *np.column_stack([xs, 145 - arr[:, 1] / top * 120]).ravel())
             self.onset.coords(self.thr_line, *np.column_stack([xs, 145 - thr / top * 120]).ravel())
-        for m in self.beat_marks:
-            self.onset.delete(m)
-        self.beat_marks = []
-        for ot in self.onset_times:
-            x = 916 - (now - ot) / HISTORY_SECONDS * 916
-            self.beat_marks.append(self.onset.create_line(x, 130, x, 150, fill=DIM, width=2))
-        for bt in self.beat_times:
-            x = 916 - (now - bt) / HISTORY_SECONDS * 916
-            self.beat_marks.append(self.onset.create_line(x, 22, x, 128, fill=BEAT, width=2))
+        self._draw_marks(self.onset_marks, self.onset_times, now, 130, 150, DIM)
+        self._draw_marks(self.beat_marks, self.beat_times, now, 22, 128, BEAT)
+
+    def _draw_marks(self, marks: list[int], times, now: float,
+                    y0: int, y1: int, colour: str) -> None:
+        """One vertical line per time, reusing the canvas lines in `marks`."""
+        while len(marks) < len(times):
+            marks.append(self.onset.create_line(0, 0, 0, 0, fill=colour, width=2))
+        while len(marks) > len(times):
+            self.onset.delete(marks.pop())
+        for m, t in zip(marks, times):
+            x = 916 - (now - t) / HISTORY_SECONDS * 916
+            self.onset.coords(m, x, y0, x, y1)
 
 
 def main(argv=None) -> None:

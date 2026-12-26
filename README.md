@@ -54,7 +54,9 @@ With no converter plugged in, it listens to whatever the Pi is playing.
 
 - **Stop it:** close the window. **Start it again:** the MOI Lights desktop icon.
 - **Get the latest version:** `cd ~/MOI-Lights && git pull`, then restart the Pi.
-- **If something is wrong:** look in `~/MOI-Lights/moi_lights.log`, or close the
+- **If the Pi feels slow:** untick **Graphs** in the window. The lights keep going.
+- **If something is wrong:** look in `~/MOI-Lights/moi_lights.log` (it gets a line
+  a minute with the input level and how hard the app is working), or close the
   app and run `.venv/bin/python check_audio.py 10` (music input) or
   `.venv/bin/python dmx_test.py /dev/ttyUSB0 --open` (lights).
 - **Don't start it at power-on:** `rm ~/.config/autostart/moi-lights.desktop`
@@ -106,6 +108,7 @@ moi_lights/
   audio.py            Audio sources: Auto, Loopback, Mic, WAV file, Demo loop
   beat.py             BeatDetector (onsets, bands, spectrum, BPM) + BeatTracker (beat prediction)
   show.py             LightShow: effects + idle-white logic, writes into a Universe
+  engine.py           Runs detector + show on their own thread, so a slow screen never delays the lights
   visualiser.py       Manual-control GUI (tkinter)
   audio_visualiser.py Main GUI: audio analysis display + light show + DMX connect
 tests/                pytest suite (synthetic audio, no hardware needed)
