@@ -14,8 +14,8 @@ and adjusts the lights to the beat of the music.
   49, 65, 81, 97. In code, fixtures #1–7 are row 1 and #8–14 are row 2
   (`dmx.build_fixtures()`).
 - The software runs on a Raspberry Pi, and is also tested on the laptop.
-- On the laptop, music input is faked by playing Spotify on the development laptop.
-  The app captures the default output device by loopback.
+- On the Pi, music comes in through an aux-to-USB converter. On the laptop, it is
+  faked by playing Spotify, and the app captures the default output by loopback.
 - When no music is playing, the lights should fade to full white and hold it.
   This is implemented in `show.py`.
 
@@ -56,13 +56,13 @@ Channel offsets are constants in `moi_lights/dmx.py` (`CH_DIMMER` = 0 …
 
 ## Architecture
 
-Keep these layers separate, so the core can run headless on the Pi:
+Keep these layers separate, so a slow screen never holds up the lights:
 
 | Layer | Modules | Rules |
 |---|---|---|
 | Core (no GUI, no hardware) | `dmx.py`, `beat.py`, `show.py`, `fixture_model.py` | Pure Python + numpy. Fully unit-tested. |
 | Engine | `engine.py` | Own thread: blocks → beats → show. No GUI. |
-| I/O | `audio.py` (soundcard), `dmx_output.py` (pyserial) | Import optional deps lazily inside functions/threads. Background threads; errors stored in `.error` for the GUI to show. |
+| I/O | `audio.py` (soundcard; `arecord` on Linux), `dmx_output.py` (pyserial) | Import optional deps lazily inside functions/threads. Background threads; errors stored in `.error` for the GUI to show. |
 | GUI | `visualiser.py`, `audio_visualiser.py` | tkinter only (stdlib, also on the Pi). Poll queues from a `after()` loop (~30 ms). |
 
 Data flow: `AudioSource.blocks` (queue) → `BeatDetector.process(block)` →
@@ -94,7 +94,7 @@ Data flow: `AudioSource.blocks` (queue) → `BeatDetector.process(block)` →
 - **soundcard + COM on Windows:** in the capture worker thread,
   `import soundcard` must come **before** `_init_com_for_thread()`
   (`CoInitializeEx`). Otherwise soundcard raises
-  `RuntimeError: Error 0x100000001`. See `audio._SoundcardSource._run`.
+  `RuntimeError: Error 0x100000001`. See `audio._SoundcardSource._prepare`.
 - WASAPI loopback delivers **no data** while nothing is playing. It does not
   send silence. The engine treats more than 1 s without blocks as "no audio" and
   passes `None` to the show, which then goes idle-white.
@@ -120,42 +120,75 @@ Data flow: `AudioSource.blocks` (queue) → `BeatDetector.process(block)` →
 - Before handing over a change, run the tests and a short smoke run of the GUI.
   For hardware or audio features, ask the owner to check the real lights,
   because an agent can't see them.
+- An agent can't reach the Pi. The owner runs commands there and sends photos of
+  the screen. Ask for one block of commands that prints everything needed, with
+  the full `cd` path, and say what each result means.
+- After pushing, the owner updates the Pi with
+  `cd "$HOME/Desktop/MOI Lights/MOI-Lights" && git pull && sudo reboot` (note the
+  space in the path). Update the laptop checkout too, so both run the same code.
 
 ## Raspberry Pi
 
-Pi 3+ running Raspberry Pi OS 64-bit with desktop. No screen in normal use, but
-the owner is happy with the windowed app, so there is no separate headless mode.
+Pi 3B+ (1 GB) running Raspberry Pi OS 64-bit with desktop. No screen in normal use,
+but the owner is happy with the windowed app, so there is no separate headless mode.
 **Every change must keep working on both the Windows laptop and the Pi.**
 
+Confirmed by the owner on the real Pi (2026-12-25): it starts by itself with no
+monitor, connects to the DMX cable and follows music from the line-in.
+
+### Starting up
+
 - `pi_setup.sh` installs packages (numpy, pyserial and tkinter come from apt;
-  the venv uses `--system-site-packages`) and writes the autostart entry.
-  `pi_start.sh` runs the app with `--connect` and restarts it after a crash.
-- Music arrives through an aux-to-USB converter. `AutoSource` is the default on
-  Linux: line-in if present, else loopback. Windows still defaults to loopback.
-- The converter is a Cubilux HLMS-C4 (USB 0bda:4dc7): separate line-in (left
-  socket, arrow symbol; use this one), TRRS mic and headphone sockets. ALSA shows
-  two capture devices, mic = device 0 and line-in = device 1 (confirmed on the
-  Pi), but PipeWire exposes only device 0. So on Linux `AutoSource` records with
-  `arecord` directly. Picking the input by level alone was fragile: the empty mic
-  socket's noise peaks near -50 dB, and with both inputs open the line-in
-  delivered nothing. `check_inputs.py` (run by `pi_audio_test.sh`) therefore finds
-  the input with music, and the arecord buffering that works for it, using the
-  app's own recording code, and saves both to `input_device.json` (git-ignored).
-  Tests that pass while the app hears silence point to muting: the test script
-  unmutes first, and PipeWire can mute the unused line-in again at login. The app
-  now unmutes it itself (`unmute_inputs`, every few seconds).
-- Tk canvas lines were very slow on the real Pi (0.5 s for each 916 px graph).
-  Draw graphs with numpy into a `PhotoImage` instead. The stats line in
-  `moi_lights.log` gives the time per part of the window.
-- The owner's Pi checkout is `~/Desktop/MOI Lights/MOI-Lights` (note the space).
+  the venv uses `--system-site-packages`) and writes the autostart entry. Rerun it
+  only when packages or the autostart entry change.
+- `pi_start.sh` runs the app with `--connect`, restarts it after a crash, and
+  writes `moi_lights.log`.
+- `--connect` finds the DMX cable by its FTDI USB ID (`find_dmx_port()`) and
+  reconnects if it drops. The Pi's built-in `/dev/ttyAMA0` / `ttyS0` ports are not
+  the cable. It is usually `/dev/ttyUSB0`.
+- The default DMX break timing works on the Pi. No `latency_timer` change was needed.
+
+### Music input
+
+- The converter is a **Cubilux HLMS-C4** (USB 0bda:4dc7) with three sockets. Use
+  the left one (arrow symbol, line-in). The middle one is a TRRS mic input, where
+  an ordinary aux cable gives silence. The right one is headphones.
+- ALSA shows two inputs on it: device 0 = mic, **device 1 = line-in**. PipeWire,
+  and so `soundcard`, only offers device 0. That is why `AutoSource` (the default on
+  Linux) records with `arecord` directly. Windows shows both and defaults to loopback.
+- **The line-in can come up muted after a restart**, probably because PipeWire
+  switches off the input it isn't using. A muted input records exact zeros, shown as
+  -100 dB. `unmute_inputs` turns it back on every few seconds. Don't remove it.
+- Typical levels: music -30 to -5 dB, connected but quiet -70 dB, nothing plugged in
+  -95 dB, exactly -100 dB = muted or no data. The empty mic input's noise can peak
+  near -50 dB, so don't treat a level like that as music.
+- Keep the player at about 70-75% volume. At 100% the line-in clips.
+- `pi_audio_test.sh` (close the app and play a song first) unmutes the inputs, finds
+  the one with music using the app's own recording code (`check_inputs.py`), and
+  saves it to `input_device.json` (git-ignored). `AutoSource` then uses only that
+  input. Rerun it if the cable moves to another socket or the converter changes.
+- Without a saved input, `AutoSource` listens to all inputs and uses the loudest.
+- A diagnostic must use the same code and settings as the app. An earlier test
+  passed while the app heard nothing, because only the test unmuted the input.
+
+### Speed
+
+- The Pi is roughly 15 times slower than a development machine at this work: beat
+  analysis takes about 6-12 ms per 23 ms block.
+- The lights run on `LightEngine`'s thread and never wait for the GUI. Keep analysis
+  and show code out of the GUI.
+- **Don't draw graphs with Tk canvas lines.** Each 916 px graph took 0.5 s on the Pi.
+  Draw with numpy into a `PhotoImage` (`_plot`, `_show`). Drawing is also throttled
+  (`MAX_DRAW_SHARE`), and the Graphs checkbox turns the graphs off.
+
+### Finding problems
+
+- `moi_lights.log` gets a line a minute: input level, analysis time, audio backlog,
+  drawing time per part of the window, and DMX frames sent. Start there.
+- The app's top bar shows the input in use and its level in dB.
+- `vcgencmd get_throttled` shows heat and power problems. This Pi has briefly passed
+  its 60 °C soft limit (`0x80000`), which slows it only slightly.
 - `soundcard.SoundcardRuntimeWarning` exists only on Windows.
-- The Pi's built-in `/dev/ttyAMA0` / `ttyS0` ports are not the DMX cable.
-  `find_dmx_port()` matches the FTDI USB ID.
-- The lights run on `LightEngine`'s thread and never wait for the GUI. Drawing is
-  also throttled (`MAX_DRAW_SHARE`). Keep analysis and show code out of the GUI.
-- `--connect` prints a stats line a minute, which ends up in `moi_lights.log`.
-- Confirmed by the owner on the real Pi (2026-12-25): starts by itself with no
-  monitor, connects to the DMX cable and follows music from the line-in.
 
 ## Ideas / possible next steps
 
