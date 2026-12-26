@@ -59,6 +59,8 @@ With no converter plugged in, it listens to whatever the Pi is playing.
   a minute with the input level and how hard the app is working), or close the
   app and run `.venv/bin/python check_audio.py 10` (music input) or
   `.venv/bin/python dmx_test.py /dev/ttyUSB0 --open` (lights).
+- **If the lights ignore the music:** close the app, play a song and run
+  `bash pi_audio_test.sh`. It says whether music is reaching the converter.
 - **Don't start it at power-on:** `rm ~/.config/autostart/moi-lights.desktop`
 
 On either computer, `run_audio_visualiser.py --connect` connects to the lights
@@ -114,6 +116,7 @@ moi_lights/
 tests/                pytest suite (synthetic audio, no hardware needed)
 run_*.py, *.bat       Entry points / Windows launchers
 pi_setup.sh           One-time Raspberry Pi setup (packages, autostart)
+pi_audio_test.sh      Checks that music reaches the Pi through the converter
 pi_start.sh           Raspberry Pi launcher (restarts the app if it crashes)
 dmx_test.py           Hardware colour test
 check_audio.py        Headless audio capture check
