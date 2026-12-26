@@ -100,6 +100,7 @@ class AudioVisualiser(tk.Tk):
         self.next_draw = 0.0
         self.next_stats = time.monotonic() + STATS_SECONDS
         self.draws = 0
+        self.draw_parts: dict[str, float] = {}  # seconds spent per part of the window
         self.draw_seconds = 0.0
 
         self._build()
@@ -364,7 +365,6 @@ class AudioVisualiser(tk.Tk):
         self._audio_retry_tick(now)
         if now >= self.next_draw:
             self._draw()
-            self.update_idletasks()
             done = time.monotonic()
             self.draws += 1
             self.draw_seconds += done - now
@@ -383,13 +383,16 @@ class AudioVisualiser(tk.Tk):
         if self.auto_connect and self.engine:
             s = self.engine.take_stats()
             print(f"{time.strftime('%H:%M:%S')} {self.source.name}: "
-                  f"loudest {_db(s['max_rms'])}, "
+                  f"now {self._level_text()}, loudest {_db(s['max_rms'])}, "
                   f"audio {s['blocks'] / STATS_SECONDS:.0f} blocks/s, "
                   f"{s['ms_per_block']:.1f} ms each, backlog up to {s['max_backlog']}; "
                   f"drawing {self.draws / STATS_SECONDS:.0f}/s, "
-                  f"{1000 * self.draw_seconds / max(1, self.draws):.0f} ms each; "
+                  f"{1000 * self.draw_seconds / max(1, self.draws):.0f} ms each ("
+                  + " ".join(f"{k} {1000 * v / max(1, self.draws):.0f}"
+                             for k, v in self.draw_parts.items()) + "); "
                   f"DMX frames {self.output.frames_sent if self.output else 0}", flush=True)
         self.draws, self.draw_seconds = 0, 0.0
+        self.draw_parts.clear()
 
     def _update_output_status(self) -> None:
         out = self.output
@@ -403,6 +406,15 @@ class AudioVisualiser(tk.Tk):
         else:
             self.out_status.configure(text=f"Sending to {out.port} ({out.frames_sent} frames)")
 
+    def _level_text(self) -> str:
+        """The input level, or with several inputs "IN1 -52 dB | IN2* -12 dB" (* = in use)."""
+        levels = self.source.input_levels() if isinstance(self.source, AutoSource) else []
+        if len(levels) > 1:
+            return " | ".join(f"IN{n}{'*' if used else ''} "
+                              + ("failed" if level is None else _db(level))
+                              for n, level, used in levels)
+        return _db(self.frame.rms) if self.frame else ""
+
     def _update_status(self) -> None:
         src = self.source
         if src is None:
@@ -412,19 +424,31 @@ class AudioVisualiser(tk.Tk):
         elif time.monotonic() - self.last_data > 1.0:
             text = f"{src.name}: waiting for audio..."
         else:
-            text = f"{_db(self.frame.rms) if self.frame else ''}  {src.name}"
+            text = f"{self._level_text()}  {src.name}"
         self.status.configure(text=text[:90])
 
     def _draw(self) -> None:
+        parts = [self._draw_lights]
+        if self.frame is not None:
+            parts.append(self._draw_lamp)
+            if self.graphs_var.get():
+                parts += [self._draw_spectrum, self._draw_bands, self._draw_wave, self._draw_onset]
+        for part in parts:
+            start = time.monotonic()
+            part()
+            self.update_idletasks()  # really draw it now, so it is timed
+            name = part.__name__.replace("_draw_", "")
+            self.draw_parts[name] = self.draw_parts.get(name, 0.0) + time.monotonic() - start
+
+    def _draw_lights(self) -> None:
         # light preview: simulate the fixtures from the DMX values we send
         t = time.monotonic()
         for fx, (cx, dot) in zip(self.fixtures, self.light_dots):
             rgb = output_colour(self.universe.fixture_values(fx), t)
             self.lights.itemconfigure(dot, fill=_hex(rgb))
+
+    def _draw_lamp(self) -> None:
         f = self.frame
-        if f is None:
-            return
-        # beat lamp
         rgb = colorsys.hsv_to_rgb(self.hue, 0.8, 1.0)
         self.lamp.itemconfigure(self.lamp_dot, fill=_hex([c * 255 * self.flash for c in rgb]))
         conf = f.bpm_confidence
@@ -435,9 +459,9 @@ class AudioVisualiser(tk.Tk):
                                       else ("LOCKED" if f.locked else "searching...")
                                       + f"   conf {conf:.0%}"),
                                 fill="#7fd4a0" if f.locked and not self.show.idle else DIM)
-        if not self.graphs_var.get():
-            return
-        # spectrum
+
+    def _draw_spectrum(self) -> None:
+        f = self.frame
         h = 200
         self.peaks = np.maximum(self.peaks * 0.97, f.spectrum)
         bw = 520 / SPECTRUM_BARS
@@ -449,19 +473,24 @@ class AudioVisualiser(tk.Tk):
             self.bar_tops[i] = (top, y)
             self.spec.coords(self.bars[i], x0, top, x1, h)
             self.spec.coords(self.peak_marks[i], x0, y, x1, y)
-        # bands
+
+    def _draw_bands(self) -> None:
+        f = self.frame
         for i, (name, item) in enumerate(self.band_bars.items()):
             x = 20 + i * 55
             v = min(1.0, f.bands[name])
             self.bandc.coords(item, x + 1, 175 - v * 154, x + 35, 175)
-        # waveform
+
+    def _draw_wave(self) -> None:
+        f = self.frame
         wav = f.waveform
         idx = np.linspace(0, len(wav) - 1, 200).astype(int)
         xs = np.linspace(0, 916, 200)
         ys = 45 - np.clip(wav[idx], -1, 1) * 40
         self.wave.coords(self.wave_line, *np.column_stack([xs, ys]).ravel())
-        # onset graph
-        now = f.time
+
+    def _draw_onset(self) -> None:
+        now = self.frame.time
         while self.flux_hist and self.flux_hist[0][0] < now - HISTORY_SECONDS:
             self.flux_hist.popleft()
         while self.beat_times and self.beat_times[0] < now - HISTORY_SECONDS:

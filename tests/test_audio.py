@@ -58,30 +58,65 @@ class _FakeInput:
         return np.full((numframes, 2), self.level, dtype=np.float32)
 
 
-def test_auto_moves_from_the_silent_input_to_the_music(monkeypatch):
-    inputs = [_FakeInput("mic", 0.0005), _FakeInput("music", 0.2)]
-    monkeypatch.setattr(audio, "list_inputs", lambda: inputs)
-    monkeypatch.setattr(audio, "INPUT_SILENT_SECONDS", 0.05)
+def _wait_for(cond, seconds=5.0):
+    end = time.monotonic() + seconds
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.01)
+    assert cond()
+
+
+def test_auto_uses_whichever_input_has_the_music(monkeypatch):
+    mic, line = _FakeInput("mic", 0.0025), _FakeInput("line", 0.0)
+    monkeypatch.setattr(audio, "list_inputs", lambda: [mic, line])
+    monkeypatch.setattr(audio, "pick_input", lambda inputs: mic)
     src = audio.AutoSource()
     src.start()
     try:
-        end = time.monotonic() + 5
-        # Wait until it has heard the music, not just opened that input.
-        while "music" not in src._proven and time.monotonic() < end:
-            time.sleep(0.01)
-        assert src.name == "Line-in: music"
-        inputs[1].level = 0.0  # paused: stays put, because it has had music
-        time.sleep(0.3)
-        assert src.name == "Line-in: music" and src.error is None
+        _wait_for(lambda: src.name == "Line-in: mic")
+        line.level = 0.2    # the music starts
+        _wait_for(lambda: src.name == "Line-in: line")
+        line.level = 0.0    # paused: mic noise is too quiet to switch back
+        time.sleep(0.5)
+        assert src.name == "Line-in: line"
+        assert [(n, used) for n, _, used in src.input_levels()] == [(1, False), (2, True)]
+        assert src.error is None
     finally:
         src.stop()
 
 
-def test_next_input_goes_round():
-    a, b = _mic("a"), _mic("b")
-    assert audio.next_input([a, b], "a") is b
-    assert audio.next_input([a, b], "b") is a
-    assert audio.next_input([a, b], "gone") is a
+def test_auto_reports_when_no_input_can_be_opened(monkeypatch):
+    class Broken(_FakeInput):
+        def record(self, numframes):
+            raise OSError("unplugged")
+    monkeypatch.setattr(audio, "list_inputs", lambda: inputs)
+    monkeypatch.setattr(audio, "INPUT_CHECK_SECONDS", 0.05)
+    inputs = [Broken("a", 0), Broken("b", 0)]
+    src = audio.AutoSource()
+    src.start()
+    _wait_for(lambda: src.error is not None)
+    assert "unplugged" in src.error
+    src.stop()
+
+
+def test_auto_retries_an_input_that_was_busy(monkeypatch):
+    class Busy(_FakeInput):
+        tries = 0
+
+        def __enter__(self):
+            self.tries += 1
+            if self.tries == 1:
+                raise OSError("busy")
+            return self
+    line = Busy("line", 0.2)
+    monkeypatch.setattr(audio, "list_inputs", lambda: inputs)
+    monkeypatch.setattr(audio, "INPUT_CHECK_SECONDS", 0.05)
+    inputs = [_FakeInput("mic", 0.0005), line]
+    src = audio.AutoSource()
+    src.start()
+    try:
+        _wait_for(lambda: src.name == "Line-in: line")
+    finally:
+        src.stop()
 
 
 def test_default_source_per_platform(monkeypatch):

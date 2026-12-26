@@ -31,9 +31,9 @@ SAMPLE_RATE = 44100
 BLOCK_SIZE = 1024  # ~23 ms per block at 44.1 kHz
 MAX_QUEUED_BLOCKS = 20  # ~0.5 s; older audio is dropped so lights never trail far behind
 INPUT_CHECK_SECONDS = 5.0  # how often AutoSource looks for a new line-in
-INPUT_SILENT_SECONDS = 3.0  # silence before AutoSource tries the next input
-PROVEN_SILENT_SECONDS = 60.0  # ...if the current one has had music before
-INPUT_SILENT_RMS = 0.003   # level (0..1) below which an input counts as silent
+INPUT_SILENT_RMS = 0.003   # level (0..1) an input must reach before AutoSource moves to it
+INPUT_LOUDER = 2.0         # ...and how many times louder than the current one it must be
+LEVEL_DECAY = 0.97         # per block: how fast an input's measured level falls (~0.7 s)
 
 
 class AudioSource:
@@ -120,23 +120,18 @@ class _SoundcardSource(AudioSource):
         """Checked between blocks: True to pick the input device again."""
         return False
 
-    def _heard(self, block: np.ndarray) -> None:
-        """Called with every recorded block."""
-
-    def _open(self, mic):
-        return mic.recorder(samplerate=self.sample_rate, blocksize=self.block_size)
-
     def _run(self) -> None:
         self._prepare()
         while not self._stop.is_set():
-            mic = self._get_mic()
-            with self._open(mic) as rec:
-                while not self._stop.is_set() and not self._should_reopen():
-                    data = rec.record(numframes=self.block_size)
-                    mono = data.mean(axis=1) if data.ndim == 2 else data
-                    mono = mono.astype(np.float32)
-                    self._heard(mono)
-                    self._put(mono)
+            self._capture(self._get_mic())
+
+    def _capture(self, mic) -> None:
+        """Record from `mic` until told to stop or reopen."""
+        with mic.recorder(samplerate=self.sample_rate, blocksize=self.block_size) as rec:
+            while not self._stop.is_set() and not self._should_reopen():
+                data = rec.record(numframes=self.block_size)
+                mono = data.mean(axis=1) if data.ndim == 2 else data
+                self._put(mono.astype(np.float32))
 
 
 class LoopbackSource(_SoundcardSource):
@@ -223,81 +218,123 @@ def pick_input(inputs: list):
     return inputs[0] if inputs else None
 
 
-def next_input(inputs: list, current_id: str | None):
-    """The input after the current one, going round in a circle."""
-    ids = [mic.id for mic in inputs]
-    return inputs[(ids.index(current_id) + 1) % len(ids)] if current_id in ids else inputs[0]
+class _InputReader:
+    """Records one input on its own thread, for AutoSource."""
+
+    def __init__(self, source: "AutoSource", mic, number: int) -> None:
+        self.mic = mic
+        self.number = number
+        self.level = 0.0            # recent loudness, 0..1
+        self.error: str | None = None
+        self._source = source
+        self._recorder = None
+        self._stop = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        src = self._source
+        try:
+            _init_com_for_thread()
+            self._recorder = self.mic.recorder(samplerate=src.sample_rate,
+                                               blocksize=src.block_size)
+            with self._recorder as rec:
+                while not self._stop.is_set():
+                    data = rec.record(numframes=src.block_size)
+                    mono = data.mean(axis=1) if data.ndim == 2 else data
+                    mono = mono.astype(np.float32)
+                    rms = float(np.sqrt(np.mean(mono ** 2)))
+                    self.level = max(rms, self.level * LEVEL_DECAY)
+                    src.deliver(self, mono)
+        except Exception as exc:
+            if not self._stop.is_set():
+                self.error = f"{type(exc).__name__}: {exc}"
+                print(f"{self.mic.name}: {self.error}", flush=True)
+        self.level = 0.0
+
+    def stop(self) -> None:
+        self._stop.set()
+        if isinstance(self._recorder, _AlsaRecorder):
+            self._recorder.close()
+        self.thread.join(timeout=1)
 
 
 class AutoSource(_SoundcardSource):
     """Line-in / microphone when there is one, otherwise loopback.
 
-    It keeps checking, so plugging the converter in later or unplugging it
-    just works. A converter can have several inputs, such as a line-in and
-    a mic socket: while the one in use is silent, it tries the others in
-    turn, but only after a long silence if it has had music before.
+    A converter can have several inputs, such as a line-in and a mic
+    socket. This listens to all of them at once and uses the loudest, so
+    it doesn't matter which one the music is on. It keeps checking what is
+    plugged in, so the converter can come and go.
     """
     name = "Auto"
 
     def __init__(self, sample_rate: int = SAMPLE_RATE, block_size: int = BLOCK_SIZE):
         super().__init__(sample_rate, block_size)
-        self._input_id: str | None = None  # None while on loopback
-        self._inputs: list = []
-        self._proven: set[str] = set()     # ids that have had sound
-        self._recorder = None
+        self._readers: list[_InputReader] = []
+        self._active: _InputReader | None = None
+        self._lock = threading.Lock()
         self._next_check = 0.0
-        self._last_sound = 0.0
 
-    def stop(self, timeout: float = 2.0) -> None:
-        self._stop.set()
-        if isinstance(self._recorder, _AlsaRecorder):
-            self._recorder.close()
-        super().stop(timeout)
+    def deliver(self, reader: _InputReader, block: np.ndarray) -> None:
+        """Called by every reader with every block; passes on the active one's."""
+        with self._lock:
+            active = self._active
+            if (active is not reader and reader.level > INPUT_SILENT_RMS
+                    and (active is None or reader.level > INPUT_LOUDER * active.level)):
+                self._activate(reader)
+            if self._active is reader:
+                self._put(block)
 
-    def _prepare(self) -> None:
-        pass  # only loopback needs soundcard, see _get_loopback
+    def _activate(self, reader: _InputReader) -> None:
+        self._active = reader
+        self.name = f"Line-in: {reader.mic.name}"
 
-    def _refresh(self):
-        """Update the list of inputs. Returns the one to use, or None."""
-        self._next_check = time.monotonic() + INPUT_CHECK_SECONDS
-        self._inputs = list_inputs()
-        for mic in self._inputs:  # stay on the one in use while it is there
-            if mic.id == self._input_id:
-                return mic
-        return pick_input(self._inputs)
+    def input_levels(self) -> list[tuple[int, float | None, bool]]:
+        """(number, level 0..1 or None if it failed, in use) for each input."""
+        active = self._active
+        return [(r.number, None if r.error else r.level, r is active) for r in self._readers]
 
-    def _get_mic(self):
-        mic = self._refresh()
-        self._last_sound = time.monotonic()
-        self._input_id = mic.id if mic else None
-        if mic is None:
-            super()._prepare()
-            return self._get_loopback()
-        self.name = f"Line-in: {mic.name}"
-        return mic
-
-    def _open(self, mic):
-        self._recorder = super()._open(mic)
-        return self._recorder
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            inputs = list_inputs()
+            if inputs:
+                self._run_inputs(inputs)
+            else:
+                self._next_check = time.monotonic() + INPUT_CHECK_SECONDS
+                self._prepare()
+                self._capture(self._get_loopback())
 
     def _should_reopen(self) -> bool:
-        now = time.monotonic()
-        if now >= self._next_check:
-            mic = self._refresh()
-            if (mic.id if mic else None) != self._input_id:
-                return True
-        if self._input_id is None or len(self._inputs) < 2:
+        """While on loopback: has an input been plugged in?"""
+        if time.monotonic() < self._next_check:
             return False
-        patience = PROVEN_SILENT_SECONDS if self._input_id in self._proven else INPUT_SILENT_SECONDS
-        if now - self._last_sound > patience:
-            self._input_id = next_input(self._inputs, self._input_id).id
-            return True
-        return False
+        self._next_check = time.monotonic() + INPUT_CHECK_SECONDS
+        return bool(list_inputs())
 
-    def _heard(self, block: np.ndarray) -> None:
-        if self._input_id and float(np.sqrt(np.mean(block ** 2))) > INPUT_SILENT_RMS:
-            self._last_sound = time.monotonic()
-            self._proven.add(self._input_id)
+    def _run_inputs(self, inputs: list) -> None:
+        """Listen to `inputs` until what is plugged in changes."""
+        first = pick_input(inputs)
+        with self._lock:
+            self._readers = [_InputReader(self, mic, n) for n, mic in enumerate(inputs, 1)]
+            self._activate(next(r for r in self._readers if r.mic is first))
+        try:
+            while not self._stop.wait(INPUT_CHECK_SECONDS):
+                if [m.id for m in list_inputs()] != [m.id for m in inputs]:
+                    return
+                broken = [r.error for r in self._readers if r.error]
+                if len(broken) == len(self._readers):
+                    raise RuntimeError(broken[0])
+                with self._lock:
+                    if self._active.error:  # carry on with one that works
+                        self._activate(next(r for r in self._readers if not r.error))
+                    # Try failed ones again: they may only have been busy.
+                    self._readers = [_InputReader(self, r.mic, r.number) if r.error else r
+                                     for r in self._readers]
+        finally:
+            readers, self._readers, self._active = self._readers, [], None
+            for r in readers:
+                r.stop()
 
 
 def default_source() -> AudioSource:

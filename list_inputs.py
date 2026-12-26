@@ -5,4 +5,4 @@ inputs = list_inputs()
 first = pick_input(inputs)
 for mic in inputs:
     print(f"{'* ' if mic is first else '  '}{mic.name}  [{mic.id}]")
-print("(* = tried first; if it is silent, Auto tries the others)" if inputs else "NONE")
+print("(* = used first; Auto listens to all of them and follows the loudest)" if inputs else "NONE")

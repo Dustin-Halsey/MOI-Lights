@@ -136,7 +136,10 @@ the owner is happy with the windowed app, so there is no separate headless mode.
   socket, arrow symbol; use this one), TRRS mic and headphone sockets. ALSA shows
   two capture devices, mic = device 0 and line-in = device 1 (confirmed on the
   Pi), but PipeWire exposes only device 0. So on Linux `AutoSource` records with
-  `arecord` directly and moves on from an input that is silent.
+  `arecord` directly, listens to every input at once and uses the loudest. (Trying
+  them in turn failed: the empty mic socket's noise peaks near -50 dB.)
+- Drawing took 200-650 ms per redraw on the real Pi. The stats line in
+  `moi_lights.log` splits that by part of the window.
 - The owner's Pi checkout is `~/Desktop/MOI Lights/MOI-Lights` (note the space).
 - `soundcard.SoundcardRuntimeWarning` exists only on Windows.
 - The Pi's built-in `/dev/ttyAMA0` / `ttyS0` ports are not the DMX cable.
