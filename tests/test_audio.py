@@ -66,7 +66,8 @@ def test_auto_moves_from_the_silent_input_to_the_music(monkeypatch):
     src.start()
     try:
         end = time.monotonic() + 5
-        while src.name != "Line-in: music" and time.monotonic() < end:
+        # Wait until it has heard the music, not just opened that input.
+        while "music" not in src._proven and time.monotonic() < end:
             time.sleep(0.01)
         assert src.name == "Line-in: music"
         inputs[1].level = 0.0  # paused: stays put, because it has had music
