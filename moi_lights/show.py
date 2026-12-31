@@ -19,10 +19,11 @@ IDLE_DELAY seconds, the lights fade to full white over IDLE_FADE_IN
 seconds and hold there. As soon as music is back they fade back into
 the effect over IDLE_FADE_OUT seconds.
 
-House lights: set_house_lights(True) fades from the effect to full white
-over HOUSE_FADE_IN seconds, music or not. set_house_lights(False) keeps
+House lights: set_house_lights(True) fades from the effect to white
+at the master brightness over HOUSE_FADE_IN seconds, music or not. set_house_lights(False) keeps
 them white until the next beat, then cuts straight to the effect. With no
-music there is no beat to wait for, so idle white simply takes over.
+music there is no beat to wait for, so they fade to idle white, which is
+always at full brightness.
 
 Fade has no idle white, and house lights cut back to it at once.
 """
@@ -50,7 +51,7 @@ MUSIC_RMS = 0.005        # input level above this counts as music playing
 IDLE_DELAY = 3.0         # seconds of no music before going white
 IDLE_FADE_IN = 3.0       # seconds to fade up to full white
 IDLE_FADE_OUT = 0.5      # seconds to fade from white back to the effect
-HOUSE_FADE_IN = 2.0      # seconds for house lights to fade up to full white
+HOUSE_FADE_IN = 2.0      # seconds for house lights to fade up to white
 
 
 class LightShow:
@@ -74,7 +75,7 @@ class LightShow:
         self.idle_mix = 1.0       # 0 = effect, 1 = full white (start white)
         self._quiet_for = IDLE_DELAY
         self.house_lights = False # what was asked for; see set_house_lights()
-        self.house_mix = 0.0      # 0 = effect, 1 = full white
+        self.house_mix = 0.0      # 0 = effect, 1 = white at master brightness
 
     @property
     def idle(self) -> bool:
@@ -98,8 +99,8 @@ class LightShow:
                 self.house_mix = 0.0
                 self.idle_mix = 0.0   # a clean cut, even if idle was fading
                 return
-            if self.idle_mix >= 1.0:  # no music: idle is already full white
-                self.house_mix = 0.0
+            if self.idle_mix >= 1.0:  # no music: hand over to idle white
+                self.house_mix = max(0.0, self.house_mix - dt / HOUSE_FADE_IN)
                 return
         if self.house_lights or self.house_mix > 0.0:
             self.house_mix = min(1.0, self.house_mix + dt / HOUSE_FADE_IN)
@@ -118,7 +119,6 @@ class LightShow:
         elif self._quiet_for >= IDLE_DELAY:
             self.idle_mix = min(1.0, self.idle_mix + dt / IDLE_FADE_IN)
         self._update_house_lights(playing, beat, dt)
-        white = max(self.idle_mix, self.house_mix)
 
         if self.effect == "Fade":
             self.fade_hue = (self.fade_hue + dt / FADE_PERIOD) % 1.0
@@ -150,10 +150,12 @@ class LightShow:
                 hue = self.hue + i * 0.03
             r, g, b = colorsys.hsv_to_rgb(hue % 1.0, 1.0, 1.0)
             dim = level * self.brightness
-            # Blend towards full white (dimmer and R, G, B all at 255).
-            m = white
-            dim += (1.0 - dim) * m
-            r, g, b = (c + (1.0 - c) * m for c in (r, g, b))
+            # Blend towards white: first idle (full brightness), then house
+            # lights on top (master brightness).
+            for m, white_dim in ((self.idle_mix, 1.0),
+                                 (self.house_mix, self.brightness)):
+                dim += (white_dim - dim) * m
+                r, g, b = (c + (1.0 - c) * m for c in (r, g, b))
             values = {
                 CH_DIMMER: round(255 * dim),
                 CH_RED: round(255 * r), CH_GREEN: round(255 * g),

@@ -70,12 +70,13 @@ without a click. The Pi uses it; the laptop launchers don't.
 
 ## House lights
 
-The **House lights** button in the main app fades every light to full white over
+The **House lights** button in the main app fades every light to white over
 2 seconds, whatever the music is doing. Click it again and the lights stay white
 until the next beat, then cut straight back to the selected effect. If no music
 is playing, they simply stay white until it starts. The Fade effect ignores the
-music, so there the lights cut back to colour at once. House lights ignore the
-Brightness slider.
+music, so there the lights cut back to colour at once. The Brightness
+slider and the knob dim house lights too, but not the white shown when no music
+is playing.
 
 ## Macro pad keys
 

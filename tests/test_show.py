@@ -234,3 +234,24 @@ def test_house_lights_off_without_music_leaves_idle_white():
     assert not show.house_waiting
     run_for(show, 0.6, frame())           # music returns: usual idle fade
     assert not is_full_white(u)
+
+
+def test_house_lights_follow_brightness_but_idle_white_does_not():
+    u = Universe()
+    show = playing_show(u)
+    show.set_house_lights(True)
+    run_for(show, HOUSE_FADE_IN + 0.1, frame())
+    for brightness in (0.5, 0.2, 1.0, 0.5):   # changes show at once
+        show.brightness = brightness
+        show.update(frame(), True, 0.03)
+        assert u.get(1) == round(255 * brightness)
+        assert u.get(2) == u.get(3) == u.get(4) == 255
+    run_for(show, 10.0, None)                 # music stops: house lights still win
+    assert u.get(1) == round(255 * 0.5)
+    show.set_house_lights(False)              # off: fades to idle white, no jump
+    last = u.get(1)
+    for _ in range(100):
+        show.update(None, False, 0.03)
+        assert last <= u.get(1) <= last + 5
+        last = u.get(1)
+    assert is_full_white(u) and not show.house_waiting
