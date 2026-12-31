@@ -22,6 +22,7 @@ and adjusts the lights to the beat of the music.
 - House lights are a separate toggle on top of any effect: fade to white when
   turned on, hard cut back to the effect on the next beat when turned off. The
   GUI button follows the show's state.
+- Brightness is global: it must scale every effect, idle white and house lights.
 - The owner uses a macro pad that types `a`, `b`, `c`, and a knob that types `1`/`3`
   (see `_bind_keys` in `audio_visualiser.py`; the README lists what they do). They
   only arrive while the window has keyboard focus. The log line on the Pi says
