@@ -121,6 +121,7 @@ def test_solid_changes_all_lights_together_every_few_beats():
 
 def test_fade_drifts_through_every_colour_with_or_without_music():
     quiet_looks = []
+    smooth = 6 * 255 * 0.03 / FADE_PERIOD + 1   # largest even step per update
     for f, beats in ((None, False), (frame(1.0), True)):
         u = Universe()
         show = LightShow(u)               # starts in idle white
@@ -136,7 +137,7 @@ def test_fade_drifts_through_every_colour_with_or_without_music():
         assert all(look[0] == 255 and look[4] == 0 for look in looks)
         assert all(min(look[1:4]) == 0 for look in looks)          # never white
         assert max(abs(a - b) for x, y in zip(looks, looks[1:])
-                   for a, b in zip(x, y)) <= 2                     # no jumps
+                   for a, b in zip(x, y)) <= smooth                # no jumps
         for ch in (1, 2, 3):              # reaches pure red, green and blue
             assert any(look[ch] == 255 and sum(look[1:4]) <= 260 for look in looks)
         quiet_looks.append(looks)

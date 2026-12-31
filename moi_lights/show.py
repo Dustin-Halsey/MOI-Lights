@@ -44,7 +44,7 @@ SOLID_BEATS = 4          # beats the Solid effect holds each colour
 # Hues (0..1) the Solid effect steps through. Neighbours are far
 # apart on the colour wheel so that every change is obvious.
 SOLID_HUES = (0.0, 0.62, 0.14, 0.83, 0.36, 0.06, 0.5, 0.75)
-FADE_PERIOD = 30.0       # seconds the Fade effect takes to go through all colours
+FADE_PERIOD = 15.0       # seconds the Fade effect takes to go through all colours
 
 MUSIC_RMS = 0.005        # input level above this counts as music playing
 IDLE_DELAY = 3.0         # seconds of no music before going white
