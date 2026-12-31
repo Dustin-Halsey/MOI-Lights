@@ -2,7 +2,8 @@
 
 A music-reactive DMX light controller. It listens to whatever is playing on the
 computer, finds the beat, and drives 14 RGB par lights over a USB-to-DMX cable.
-When no music is playing, the lights fade to full white and stay there.
+When no music is playing, the lights fade to full white and stay there (except in
+the Fade effect, which ignores the music).
 
 It is written in Python. The same code runs on the Windows laptop and on a
 Raspberry Pi.
@@ -72,7 +73,8 @@ without a click. The Pi uses it; the laptop launchers don't.
 The **House lights** button in the main app fades every light to full white over
 2 seconds, whatever the music is doing. Click it again and the lights stay white
 until the next beat, then cut straight back to the selected effect. If no music
-is playing, they simply stay white until it starts. House lights ignore the
+is playing, they simply stay white until it starts. The Fade effect ignores the
+music, so there the lights cut back to colour at once. House lights ignore the
 Brightness slider.
 
 ## Macro pad keys
@@ -115,8 +117,9 @@ speakers --loopback--> audio.py --blocks--> beat.py --AudioFrame--> show.py --> 
    **beat tracker** then turns the onsets into a steady beat. It locks to the
    tempo, predicts each next beat, fills in missed beats, ignores off-beat hits,
    and re-locks a few seconds after a song or tempo change.
-3. `show.py` turns beats into channel values with one of three effects (Pulse, Chase,
-   Solid). It fades to full white after 3 s with no music.
+3. `show.py` turns beats into channel values with one of four effects (Pulse, Chase,
+   Solid, Fade). It fades to full white after 3 s with no music. Fade ignores the
+   music and drifts slowly through all the colours.
 4. `dmx_output.py` sends the 512-channel universe to the adapter at about
    20–30 frames per second.
 
@@ -150,7 +153,8 @@ Most behaviour is controlled by constants at the top of each module:
 - `moi_lights/beat.py`: onset threshold (`MIN_FLUX_RATIO`; the GUI
   Sensitivity slider also changes it), BPM range, and beat-tracker settings
   (`HIT_WINDOW`, `MAX_MISSES`, `MAX_STRAYS`, `TEMPO_CHANGE`, ...).
-- `moi_lights/show.py`: flash decay, brightness between beats (`FLOOR`), idle-white
+- `moi_lights/show.py`: flash decay, brightness between beats (`FLOOR`), seconds
+  per loop of the Fade effect (`FADE_PERIOD`), idle-white
   timing (`IDLE_DELAY`, `IDLE_FADE_IN`,
   `IDLE_FADE_OUT`), and the house lights fade (`HOUSE_FADE_IN`).
 - `moi_lights/fixture_model.py`: how the on-screen preview shows the fixture's

@@ -11,6 +11,8 @@ Effects
 - Chase:  each beat lights the next fixture along the row.
 - Solid:  every light holds the same colour at steady full brightness, and
           all jump together to the next colour every SOLID_BEATS beats.
+- Fade:   ignores the music. Every light holds the same colour at steady full
+          brightness and drifts round the colour wheel in FADE_PERIOD seconds.
 
 Idle: when no music is playing (no audio, or level below MUSIC_RMS) for
 IDLE_DELAY seconds, the lights fade to full white over IDLE_FADE_IN
@@ -21,6 +23,8 @@ House lights: set_house_lights(True) fades from the effect to full white
 over HOUSE_FADE_IN seconds, music or not. set_house_lights(False) keeps
 them white until the next beat, then cuts straight to the effect. With no
 music there is no beat to wait for, so idle white simply takes over.
+
+Fade has no idle white, and house lights cut back to it at once.
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ from .beat import AudioFrame
 from .dmx import (CH_BLUE, CH_DIMMER, CH_GREEN, CH_MODE, CH_RED, CH_SPEED,
                   CH_STROBE, Universe, build_fixtures)
 
-EFFECTS = ("Pulse", "Chase", "Solid")
+EFFECTS = ("Pulse", "Chase", "Solid", "Fade")
 
 HUE_STEP = 0.13          # colour wheel step per beat
 FLASH_DECAY = 6.0        # per second; higher = shorter flash
@@ -40,6 +44,7 @@ SOLID_BEATS = 4          # beats the Solid effect holds each colour
 # Hues (0..1) the Solid effect steps through. Neighbours are far
 # apart on the colour wheel so that every change is obvious.
 SOLID_HUES = (0.0, 0.62, 0.14, 0.83, 0.36, 0.06, 0.5, 0.75)
+FADE_PERIOD = 60.0       # seconds the Fade effect takes to go through all colours
 
 MUSIC_RMS = 0.005        # input level above this counts as music playing
 IDLE_DELAY = 3.0         # seconds of no music before going white
@@ -64,6 +69,7 @@ class LightShow:
         self.chase_pos = -1
         self.solid_pos = 0        # index into SOLID_HUES
         self.solid_beat = 0       # beats since the last Solid colour change
+        self.fade_hue = 0.0       # colour wheel position of Fade, 0..1
         self.enabled = True
         self.idle_mix = 1.0       # 0 = effect, 1 = full white (start white)
         self._quiet_for = IDLE_DELAY
@@ -80,7 +86,7 @@ class LightShow:
         return not self.house_lights and self.house_mix > 0.0
 
     def set_house_lights(self, on: bool) -> None:
-        """Fade up the house lights, or cut back to the effect on the next beat."""
+        """Fade up the house lights, or cut back to the effect on the next beat (Fade: at once)."""
         self.house_lights = on
 
     def toggle_house_lights(self) -> None:
@@ -88,7 +94,7 @@ class LightShow:
 
     def _update_house_lights(self, playing: bool, beat: bool, dt: float) -> None:
         if self.house_waiting:
-            if beat and playing:
+            if self.effect == "Fade" or (beat and playing):
                 self.house_mix = 0.0
                 self.idle_mix = 0.0   # a clean cut, even if idle was fading
                 return
@@ -107,12 +113,15 @@ class LightShow:
 
         playing = frame is not None and frame.rms > MUSIC_RMS
         self._quiet_for = 0.0 if playing else self._quiet_for + dt
-        if self._quiet_for >= IDLE_DELAY:
-            self.idle_mix = min(1.0, self.idle_mix + dt / IDLE_FADE_IN)
-        elif playing:
+        if playing or self.effect == "Fade":
             self.idle_mix = max(0.0, self.idle_mix - dt / IDLE_FADE_OUT)
+        elif self._quiet_for >= IDLE_DELAY:
+            self.idle_mix = min(1.0, self.idle_mix + dt / IDLE_FADE_IN)
         self._update_house_lights(playing, beat, dt)
         white = max(self.idle_mix, self.house_mix)
+
+        if self.effect == "Fade":
+            self.fade_hue = (self.fade_hue + dt / FADE_PERIOD) % 1.0
 
         if beat:
             self.hue = (self.hue + HUE_STEP) % 1.0
@@ -133,6 +142,9 @@ class LightShow:
             elif self.effect == "Solid":
                 level = 1.0
                 hue = SOLID_HUES[self.solid_pos]
+            elif self.effect == "Fade":
+                level = 1.0
+                hue = self.fade_hue
             else:
                 level = FLOOR + (1 - FLOOR) * self.flash[i]
                 hue = self.hue + i * 0.03

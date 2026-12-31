@@ -17,7 +17,8 @@ and adjusts the lights to the beat of the music.
 - On the Pi, music comes in through an aux-to-USB converter. On the laptop, it is
   faked by playing Spotify, and the app captures the default output by loopback.
 - When no music is playing, the lights should fade to full white and hold it.
-  This is implemented in `show.py`.
+  This is implemented in `show.py`. The Fade effect is the exception: it ignores
+  the music, so it has no idle white and never waits for a beat.
 - House lights are a separate toggle on top of any effect: fade to white when
   turned on, hard cut back to the effect on the next beat when turned off. The
   GUI button follows the show's state.

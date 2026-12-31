@@ -2,7 +2,7 @@ import numpy as np
 
 from moi_lights.beat import AudioFrame
 from moi_lights.dmx import Universe
-from moi_lights.show import EFFECTS, HOUSE_FADE_IN, SOLID_BEATS, LightShow
+from moi_lights.show import EFFECTS, FADE_PERIOD, HOUSE_FADE_IN, SOLID_BEATS, LightShow
 
 
 def frame(bass=0.5, rms=0.1):
@@ -119,6 +119,62 @@ def test_solid_changes_all_lights_together_every_few_beats():
         last = look
 
 
+def test_fade_drifts_through_every_colour_with_or_without_music():
+    quiet_looks = []
+    for f, beats in ((None, False), (frame(1.0), True)):
+        u = Universe()
+        show = LightShow(u)               # starts in idle white
+        show.effect = "Fade"
+        run_for(show, 0.6, f)             # white gives way to colour
+        looks = []
+        for i in range(int(FADE_PERIOD / 0.03)):
+            show.update(f, beats and i % 16 == 0, 0.03)
+            fixtures = {tuple(u.get(a + ch) for ch in range(5))
+                        for a in (1, 17, 33, 49, 65, 81, 97)}
+            assert len(fixtures) == 1     # every light identical
+            looks.append(fixtures.pop())
+        assert all(look[0] == 255 and look[4] == 0 for look in looks)
+        assert all(min(look[1:4]) == 0 for look in looks)          # never white
+        assert max(abs(a - b) for x, y in zip(looks, looks[1:])
+                   for a, b in zip(x, y)) <= 2                     # no jumps
+        for ch in (1, 2, 3):              # reaches pure red, green and blue
+            assert any(look[ch] == 255 and sum(look[1:4]) <= 260 for look in looks)
+        quiet_looks.append(looks)
+    assert quiet_looks[0] == quiet_looks[1]   # the music makes no difference
+
+
+def test_fade_follows_brightness():
+    u = Universe()
+    show = playing_show(u)
+    show.effect = "Fade"
+    show.brightness = 0.5
+    show.update(None, False, 0.03)
+    assert u.get(1) == 128
+
+
+def test_house_lights_cut_straight_back_to_fade_without_music():
+    u = Universe()
+    show = LightShow(u)
+    show.effect = "Fade"
+    show.set_house_lights(True)
+    run_for(show, HOUSE_FADE_IN + 0.1, None)
+    assert is_full_white(u)
+    show.set_house_lights(False)
+    show.update(None, False, 0.03)
+    assert not show.house_waiting
+    assert min(u.get(1 + ch) for ch in (1, 2, 3)) == 0
+
+
+def test_leaving_fade_without_music_returns_to_idle_white():
+    u = Universe()
+    show = LightShow(u)
+    show.effect = "Fade"
+    run_for(show, 5.0, None)
+    show.effect = "Pulse"
+    run_for(show, 3.2, None)
+    assert is_full_white(u)
+
+
 def test_house_lights_fade_to_white_and_hold_through_beats():
     u = Universe()
     show = playing_show(u)
@@ -137,6 +193,8 @@ def test_house_lights_fade_to_white_and_hold_through_beats():
 
 def test_house_lights_off_cuts_to_every_effect_on_the_next_beat():
     for effect in EFFECTS:
+        if effect == "Fade":              # doesn't wait for a beat, see below
+            continue
         u = Universe()
         show = playing_show(u)
         show.effect = effect
