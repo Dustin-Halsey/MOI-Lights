@@ -2,7 +2,7 @@ import numpy as np
 
 from moi_lights.beat import AudioFrame
 from moi_lights.dmx import Universe
-from moi_lights.show import EFFECTS, LightShow
+from moi_lights.show import EFFECTS, SOLID_BEATS, LightShow
 
 
 def frame(bass=0.5, rms=0.1):
@@ -100,19 +100,20 @@ def test_music_returning_fades_back_to_effect():
     assert not show.idle and not is_full_white(u)
 
 
-def test_solid_changes_all_lights_together_on_each_beat():
+def test_solid_changes_all_lights_together_every_few_beats():
     u = Universe()
     show = playing_show(u)
     show.effect = "Solid"
     show.update(frame(), False, 0.03)
-    last = None
-    for _ in range(20):
+    last = tuple(u.get(1 + ch) for ch in range(7))
+    for beat in range(1, 41):
         show.update(frame(), True, 0.03)
         looks = {tuple(u.get(a + ch) for ch in range(7))
                  for a in (1, 17, 33, 49, 65, 81, 97)}
         assert len(looks) == 1                # every light identical
         look = looks.pop()
-        assert look[0] == 255 and look != last
+        assert look[0] == 255
+        assert (look != last) == (beat % SOLID_BEATS == 0)
         run_for(show, 0.5, frame(bass=0.1))   # holds steady between beats
         assert tuple(u.get(1 + ch) for ch in range(7)) == look
         last = look
