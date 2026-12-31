@@ -50,6 +50,12 @@ RECONNECT_SECONDS = 3.0   # how often --connect looks for the DMX cable
 AUDIO_RETRY_SECONDS = 5.0 # wait before reopening a failed or stalled input
 MAX_DRAW_SHARE = 1 / 3    # most of the time that drawing may use, so the
                           # window stays responsive on a slow computer (the Pi)
+BRIGHTNESS_STEP = 5       # percent per knob click (keys 1 and 3)
+KEY_RELEASE_MS = 50       # a held key repeats as quick release + press pairs;
+                          # a release only counts after this long without a press
+FOCUS_SECONDS = 20.0      # --connect: how long after starting to keep asking for
+                          # the keyboard, while the Pi's desktop is still loading
+KEYS_HELP = "Keys: a = house lights, b / c = effect up / down, 1 / 3 = brightness down / up"
 STATS_SECONDS = 60.0      # how often --connect logs how it is running
 
 SOURCES = {
@@ -132,6 +138,7 @@ class AudioVisualiser(tk.Tk):
         self.draw_seconds = 0.0
 
         self._build()
+        self._bind_keys()
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._set_source(source)
         self.after(FRAME_MS, self._tick)
@@ -231,12 +238,11 @@ class AudioVisualiser(tk.Tk):
         eff = ttk.Combobox(bar, textvariable=self.effect_var, values=EFFECTS,
                            state="readonly", width=8)
         eff.pack(side="left", padx=6)
-        eff.bind("<<ComboboxSelected>>",
-                 lambda _e: setattr(self.show, "effect", self.effect_var.get()))
+        eff.bind("<<ComboboxSelected>>", lambda _e: self._set_effect(self.effect_var.get()))
         ttk.Label(bar, text="Brightness", style="Dark.TLabel").pack(side="left", padx=(12, 4))
         self.bright_var = tk.DoubleVar(value=100)
         ttk.Scale(bar, from_=0, to=100, variable=self.bright_var, length=120,
-                  command=lambda v: setattr(self.show, "brightness", float(v) / 100)
+                  command=lambda v: self._set_brightness(float(v))
                   ).pack(side="left")
         ttk.Label(bar, text="DMX port:", style="Dark.TLabel").pack(side="left", padx=(20, 4))
         self.port_var = tk.StringVar()
@@ -260,8 +266,74 @@ class AudioVisualiser(tk.Tk):
         self.house_btn = tk.Button(bar, width=22, command=self._toggle_house_lights,
                                    relief="flat", highlightthickness=0)
         self.house_btn.pack(side="left", ipady=2)
+        self.keys_label = ttk.Label(bar, text=KEYS_HELP, style="Dark.TLabel", foreground=DIM)
+        self.keys_label.pack(side="left", padx=12)
         self.house_look: tuple | None = None
         self._update_house_button()
+
+    # ---- macro pad keys ----------------------------------------------
+    def _bind_keys(self) -> None:
+        # Bound to the window, so they work whichever control was last clicked,
+        # but not while typing in another window such as the file dialog.
+        self.keys = {
+            "a": self._toggle_house_lights,
+            "b": lambda: self._step_effect(-1),
+            "c": lambda: self._step_effect(1),
+            "1": lambda: self._step_brightness(-BRIGHTNESS_STEP),
+            "3": lambda: self._step_brightness(BRIGHTNESS_STEP),
+        }
+        self.held: dict[int, str | None] = {}  # keycode -> pending release timer
+        self.bind("<KeyPress>", self._key_pressed)
+        self.bind("<KeyRelease>", self._key_released)
+        self.bind("<FocusOut>", lambda _e: self.held.clear())
+        self.has_keys = True
+        self.focus_until = time.monotonic() + FOCUS_SECONDS
+        self.focus_force()
+
+    def _key_pressed(self, event) -> None:
+        key = event.char.lower()  # caps lock doesn't matter
+        if key not in self.keys:
+            return
+        repeat = event.keycode in self.held
+        timer = self.held.get(event.keycode)
+        if timer:
+            self.after_cancel(timer)
+        self.held[event.keycode] = None
+        # The knob may send clicks faster than KEY_RELEASE_MS: count them all.
+        if not repeat or key in "13":
+            self.keys[key]()
+
+    def _key_released(self, event) -> None:
+        code = event.keycode
+        if code in self.held:
+            self.held[code] = self.after(KEY_RELEASE_MS, lambda: self.held.pop(code, None))
+
+    def _focus_tick(self, now: float) -> None:
+        """Say so when the keys can't reach the app; --connect also asks for them."""
+        has_keys = bool(self.tk.call("focus"))
+        if not has_keys and self.auto_connect and now < self.focus_until:
+            self.focus_force()
+        if has_keys != self.has_keys:
+            self.has_keys = has_keys
+            self.keys_label.configure(
+                text=KEYS_HELP if has_keys else "Click this window to use the macro pad keys",
+                foreground=DIM if has_keys else "#ffd24d")
+
+    def _set_effect(self, name: str) -> None:
+        self.show.effect = name
+        self.effect_var.set(name)
+
+    def _step_effect(self, step: int) -> None:
+        """Up (-1) or down (+1) the effect list, wrapping round at the ends."""
+        self._set_effect(EFFECTS[(EFFECTS.index(self.show.effect) + step) % len(EFFECTS)])
+
+    def _set_brightness(self, percent: float) -> None:
+        percent = max(0.0, min(100.0, percent))
+        self.show.brightness = percent / 100
+        self.bright_var.set(percent)
+
+    def _step_brightness(self, step: float) -> None:
+        self._set_brightness(self.bright_var.get() + step)
 
     def _toggle_house_lights(self) -> None:
         self.show.toggle_house_lights()
@@ -421,6 +493,7 @@ class AudioVisualiser(tk.Tk):
         now = time.monotonic()
         self._auto_connect_tick(now)
         self._audio_retry_tick(now)
+        self._focus_tick(now)
         if now >= self.next_draw:
             self._draw()
             done = time.monotonic()
@@ -449,6 +522,7 @@ class AudioVisualiser(tk.Tk):
                   f"{1000 * self.draw_seconds / max(1, self.draws):.0f} ms each ("
                   + " ".join(f"{k} {1000 * v / max(1, self.draws):.0f}"
                              for k, v in self.draw_parts.items()) + "); "
+                  f"keys {'ready' if self.has_keys else 'NOT reaching the app'}; "
                   f"DMX frames {self.output.frames_sent if self.output else 0}", flush=True)
         self.draws, self.draw_seconds = 0, 0.0
         self.draw_parts.clear()

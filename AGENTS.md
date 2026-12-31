@@ -20,8 +20,11 @@ and adjusts the lights to the beat of the music.
   This is implemented in `show.py`.
 - House lights are a separate toggle on top of any effect: fade to white when
   turned on, hard cut back to the effect on the next beat when turned off. The
-  owner will drive modes from a macro pad later, so any key should call
-  `LightShow.toggle_house_lights()`; the GUI button follows the show's state.
+  GUI button follows the show's state.
+- The owner uses a macro pad that types `a`, `b`, `c`, and a knob that types `1`/`3`
+  (see `_bind_keys` in `audio_visualiser.py`; the README lists what they do). They
+  only arrive while the window has keyboard focus. The log line on the Pi says
+  "keys ready" or "keys NOT reaching the app".
 
 ## Fixture channels (16-channel mode, only CH1–7 defined)
 

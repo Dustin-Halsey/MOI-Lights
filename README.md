@@ -75,6 +75,18 @@ until the next beat, then cut straight back to the selected effect. If no music
 is playing, they simply stay white until it starts. House lights ignore the
 Brightness slider.
 
+## Macro pad keys
+
+| Key | What it does |
+|---|---|
+| `a` | House lights on / off |
+| `b` / `c` | Up / down the effect list (wraps round at the ends) |
+| `1` / `3` | Brightness down / up 5% (the knob) |
+
+The keys only work while the app's window is in front. If it isn't, the app says
+"Click this window to use the macro pad keys". On the Pi the app takes the keyboard
+by itself when it starts.
+
 ## Hardware
 
 - **Lights:** 14 RGB pars in 2 rows of 7. Each uses 16 DMX channels, of which 7
