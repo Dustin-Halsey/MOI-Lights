@@ -2,7 +2,7 @@ import numpy as np
 
 from moi_lights.beat import AudioFrame
 from moi_lights.dmx import Universe
-from moi_lights.show import EFFECTS, SOLID_BEATS, LightShow
+from moi_lights.show import EFFECTS, HOUSE_FADE_IN, SOLID_BEATS, LightShow
 
 
 def frame(bass=0.5, rms=0.1):
@@ -117,3 +117,61 @@ def test_solid_changes_all_lights_together_every_few_beats():
         run_for(show, 0.5, frame(bass=0.1))   # holds steady between beats
         assert tuple(u.get(1 + ch) for ch in range(7)) == look
         last = look
+
+
+def test_house_lights_fade_to_white_and_hold_through_beats():
+    u = Universe()
+    show = playing_show(u)
+    show.effect = "Solid"
+    show.update(frame(), False, 0.03)
+    before = u.get(1 + 3)                 # blue, off in the first Solid colour
+    show.set_house_lights(True)
+    run_for(show, HOUSE_FADE_IN / 2, frame())
+    assert before < u.get(1 + 3) < 255    # part way, not a jump
+    run_for(show, HOUSE_FADE_IN, frame())
+    assert is_full_white(u)
+    for _ in range(8):
+        show.update(frame(1.0), True, 0.03)
+        assert is_full_white(u)
+
+
+def test_house_lights_off_cuts_to_every_effect_on_the_next_beat():
+    for effect in EFFECTS:
+        u = Universe()
+        show = playing_show(u)
+        show.effect = effect
+        show.toggle_house_lights()
+        run_for(show, HOUSE_FADE_IN + 0.1, frame())
+        show.toggle_house_lights()
+        run_for(show, 1.0, frame())
+        assert is_full_white(u) and show.house_waiting
+        show.update(frame(), True, 0.03)  # the beat: no fade at all
+        assert not show.house_waiting
+        for a in (1, 17, 33, 49, 65, 81, 97):
+            assert min(u.get(a + ch) for ch in (1, 2, 3)) == 0  # pure colour
+
+
+def test_house_lights_back_on_before_the_beat_stay_white():
+    u = Universe()
+    show = playing_show(u)
+    show.set_house_lights(True)
+    run_for(show, HOUSE_FADE_IN + 0.1, frame())
+    show.set_house_lights(False)
+    show.update(frame(), False, 0.03)
+    show.set_house_lights(True)
+    show.update(frame(), True, 0.03)
+    assert is_full_white(u)
+
+
+def test_house_lights_off_without_music_leaves_idle_white():
+    u = Universe()
+    show = playing_show(u)
+    show.set_house_lights(True)
+    run_for(show, HOUSE_FADE_IN + 0.1, frame())
+    show.set_house_lights(False)
+    for _ in range(300):                  # music stops before any beat
+        show.update(None, False, 0.03)
+        assert is_full_white(u)
+    assert not show.house_waiting
+    run_for(show, 0.6, frame())           # music returns: usual idle fade
+    assert not is_full_white(u)

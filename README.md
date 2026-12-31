@@ -67,6 +67,14 @@ With no converter plugged in, it listens to whatever the Pi is playing.
 On either computer, `run_audio_visualiser.py --connect` connects to the lights
 without a click. The Pi uses it; the laptop launchers don't.
 
+## House lights
+
+The **House lights** button in the main app fades every light to full white over
+2 seconds, whatever the music is doing. Click it again and the lights stay white
+until the next beat, then cut straight back to the selected effect. If no music
+is playing, they simply stay white until it starts. House lights ignore the
+Brightness slider.
+
 ## Hardware
 
 - **Lights:** 14 RGB pars in 2 rows of 7. Each uses 16 DMX channels, of which 7
@@ -133,6 +141,6 @@ Most behaviour is controlled by constants at the top of each module:
   (`HIT_WINDOW`, `MAX_MISSES`, `MAX_STRAYS`, `TEMPO_CHANGE`, ...).
 - `moi_lights/show.py`: flash decay, brightness between beats (`FLOOR`), strobe
   trigger, and idle-white timing (`IDLE_DELAY`, `IDLE_FADE_IN`,
-  `IDLE_FADE_OUT`).
+  `IDLE_FADE_OUT`), and the house lights fade (`HOUSE_FADE_IN`).
 - `moi_lights/fixture_model.py`: how the on-screen preview shows the fixture's
   built-in auto modes. This is a guess and does not affect the real lights.

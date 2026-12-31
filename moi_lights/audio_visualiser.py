@@ -160,6 +160,7 @@ class AudioVisualiser(tk.Tk):
         self.status.pack(side="left", padx=12)
 
         self._build_output_bar()
+        self._build_mode_bar()
 
         row = tk.Frame(self, bg=BG)
         row.pack(fill="x", padx=8)
@@ -252,6 +253,33 @@ class AudioVisualiser(tk.Tk):
                                     style="Dark.TLabel", foreground=DIM)
         self.out_status.pack(side="left", padx=8)
         self._refresh_ports()
+
+    def _build_mode_bar(self) -> None:
+        bar = ttk.Frame(self, padding=(8, 0, 8, 8), style="Dark.TFrame")
+        bar.pack(fill="x")
+        self.house_btn = tk.Button(bar, width=22, command=self._toggle_house_lights,
+                                   relief="flat", highlightthickness=0)
+        self.house_btn.pack(side="left", ipady=2)
+        self.house_look: tuple | None = None
+        self._update_house_button()
+
+    def _toggle_house_lights(self) -> None:
+        self.show.toggle_house_lights()
+        self._update_house_button()
+
+    def _update_house_button(self) -> None:
+        """Follow the show, so the button is right whatever switched the lights."""
+        if self.show.house_lights:
+            look = ("House lights: ON", "#ffffff", "#000000")
+        elif self.show.house_waiting:
+            look = ("House lights: off on beat", "#ffd24d", "#000000")
+        else:
+            look = ("House lights: OFF", "#2a2c34", FG)
+        if look != self.house_look:
+            self.house_look = look
+            text, bg, fg = look
+            self.house_btn.configure(text=text, bg=bg, fg=fg,
+                                     activebackground=bg, activeforeground=fg)
 
     def _refresh_ports(self) -> None:
         try:
@@ -401,6 +429,7 @@ class AudioVisualiser(tk.Tk):
             self.next_draw = done + (done - now) * (1 / MAX_DRAW_SHARE - 1)
         self.flash *= 0.85
         self._update_status()
+        self._update_house_button()
         self._update_output_status()
         self._log_stats(now)
         self.after(FRAME_MS, self._tick)

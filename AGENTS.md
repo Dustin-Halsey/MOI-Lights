@@ -18,6 +18,10 @@ and adjusts the lights to the beat of the music.
   faked by playing Spotify, and the app captures the default output by loopback.
 - When no music is playing, the lights should fade to full white and hold it.
   This is implemented in `show.py`.
+- House lights are a separate toggle on top of any effect: fade to white when
+  turned on, hard cut back to the effect on the next beat when turned off. The
+  owner will drive modes from a macro pad later, so any key should call
+  `LightShow.toggle_house_lights()`; the GUI button follows the show's state.
 
 ## Fixture channels (16-channel mode, only CH1–7 defined)
 
