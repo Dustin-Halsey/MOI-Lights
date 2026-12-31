@@ -115,8 +115,8 @@ speakers --loopback--> audio.py --blocks--> beat.py --AudioFrame--> show.py --> 
    **beat tracker** then turns the onsets into a steady beat. It locks to the
    tempo, predicts each next beat, fills in missed beats, ignores off-beat hits,
    and re-locks a few seconds after a song or tempo change.
-3. `show.py` turns beats and bass level into channel values with one of five
-   effects (Pulse, Chase, Bass, Strobe, Solid). It fades to full white after 3 s with
+3. `show.py` turns beats into channel values with one of four effects (Pulse, Chase,
+   Solid, Strobe). It fades to full white after 3 s with
    no music.
 4. `dmx_output.py` sends the 512-channel universe to the adapter at about
    20–30 frames per second.
@@ -152,7 +152,7 @@ Most behaviour is controlled by constants at the top of each module:
   Sensitivity slider also changes it), BPM range, and beat-tracker settings
   (`HIT_WINDOW`, `MAX_MISSES`, `MAX_STRAYS`, `TEMPO_CHANGE`, ...).
 - `moi_lights/show.py`: flash decay, brightness between beats (`FLOOR`), strobe
-  trigger, and idle-white timing (`IDLE_DELAY`, `IDLE_FADE_IN`,
+  speed (`STROBE_VALUE`), idle-white timing (`IDLE_DELAY`, `IDLE_FADE_IN`,
   `IDLE_FADE_OUT`), and the house lights fade (`HOUSE_FADE_IN`).
 - `moi_lights/fixture_model.py`: how the on-screen preview shows the fixture's
   built-in auto modes. This is a guess and does not affect the real lights.
