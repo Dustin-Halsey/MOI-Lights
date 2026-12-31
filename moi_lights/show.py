@@ -11,8 +11,6 @@ Effects
 - Chase:  each beat lights the next fixture along the row.
 - Solid:  every light holds the same colour at steady full brightness, and
           all jump together to the next colour every SOLID_BEATS beats.
-- Strobe: every light flashes white nonstop, ignoring the beat. Idle white
-          and house lights still take over, without flashing.
 
 Idle: when no music is playing (no audio, or level below MUSIC_RMS) for
 IDLE_DELAY seconds, the lights fade to full white over IDLE_FADE_IN
@@ -33,7 +31,7 @@ from .beat import AudioFrame
 from .dmx import (CH_BLUE, CH_DIMMER, CH_GREEN, CH_MODE, CH_RED, CH_SPEED,
                   CH_STROBE, Universe, build_fixtures)
 
-EFFECTS = ("Pulse", "Chase", "Solid", "Strobe")
+EFFECTS = ("Pulse", "Chase", "Solid")
 
 HUE_STEP = 0.13          # colour wheel step per beat
 FLASH_DECAY = 6.0        # per second; higher = shorter flash
@@ -42,7 +40,6 @@ SOLID_BEATS = 4          # beats the Solid effect holds each colour
 # Hues (0..1) the Solid effect steps through. Neighbours are far
 # apart on the colour wheel so that every change is obvious.
 SOLID_HUES = (0.0, 0.62, 0.14, 0.83, 0.36, 0.06, 0.5, 0.75)
-STROBE_VALUE = 200       # CH5 value for Strobe: 8 (slow) to 255 (fast)
 
 MUSIC_RMS = 0.005        # input level above this counts as music playing
 IDLE_DELAY = 3.0         # seconds of no music before going white
@@ -129,26 +126,17 @@ class LightShow:
             else:
                 self.flash = [1.0] * n
 
-        # Idle white and house lights must be steady, so no strobe under them.
-        strobing = (self.effect == "Strobe" and not self.idle
-                    and self.house_mix == 0.0)
-        strobe = STROBE_VALUE if strobing else 0
-
         for i, addr in enumerate(self.addresses):
-            saturation = 1.0
             if self.effect == "Chase":
                 level = FLOOR + (1 - FLOOR) * self.flash[i]
                 hue = self.hue
             elif self.effect == "Solid":
                 level = 1.0
                 hue = SOLID_HUES[self.solid_pos]
-            elif self.effect == "Strobe":
-                level = 1.0
-                hue = saturation = 0.0    # white
             else:
                 level = FLOOR + (1 - FLOOR) * self.flash[i]
                 hue = self.hue + i * 0.03
-            r, g, b = colorsys.hsv_to_rgb(hue % 1.0, saturation, 1.0)
+            r, g, b = colorsys.hsv_to_rgb(hue % 1.0, 1.0, 1.0)
             dim = level * self.brightness
             # Blend towards full white (dimmer and R, G, B all at 255).
             m = white
@@ -158,7 +146,7 @@ class LightShow:
                 CH_DIMMER: round(255 * dim),
                 CH_RED: round(255 * r), CH_GREEN: round(255 * g),
                 CH_BLUE: round(255 * b),
-                CH_STROBE: strobe, CH_MODE: 0, CH_SPEED: 0,
+                CH_STROBE: 0, CH_MODE: 0, CH_SPEED: 0,
             }
             for ch, v in values.items():
                 self.universe.set(addr + ch, v)

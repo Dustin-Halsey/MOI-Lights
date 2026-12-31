@@ -2,7 +2,7 @@ import numpy as np
 
 from moi_lights.beat import AudioFrame
 from moi_lights.dmx import Universe
-from moi_lights.show import EFFECTS, HOUSE_FADE_IN, SOLID_BEATS, STROBE_VALUE, LightShow
+from moi_lights.show import EFFECTS, HOUSE_FADE_IN, SOLID_BEATS, LightShow
 
 
 def frame(bass=0.5, rms=0.1):
@@ -119,37 +119,6 @@ def test_solid_changes_all_lights_together_every_few_beats():
         last = look
 
 
-def test_strobe_flashes_white_nonstop_while_selected():
-    u = Universe()
-    show = playing_show(u)
-    show.brightness = 0.5
-    show.effect = "Strobe"
-    for i in range(300):                  # with and without beats
-        show.update(frame(bass=0.1), i % 16 == 0, 0.03)
-        for a in (1, 17, 33, 49, 65, 81, 97):
-            assert [u.get(a + ch) for ch in range(5)] == [
-                128, 255, 255, 255, STROBE_VALUE]
-    show.effect = "Pulse"
-    show.update(frame(), False, 0.03)
-    assert u.get(1 + 4) == 0              # stops as soon as it is deselected
-
-
-def test_strobe_gives_way_to_steady_white():
-    u = Universe()
-    show = playing_show(u)
-    show.effect = "Strobe"
-    show.set_house_lights(True)
-    show.update(frame(), True, 0.03)
-    assert u.get(1 + 4) == 0
-    run_for(show, HOUSE_FADE_IN + 0.1, frame())
-    assert is_full_white(u)
-
-    show = playing_show(u)
-    show.effect = "Strobe"
-    run_for(show, 7.0, None)              # no music
-    assert is_full_white(u)
-
-
 def test_house_lights_fade_to_white_and_hold_through_beats():
     u = Universe()
     show = playing_show(u)
@@ -179,10 +148,7 @@ def test_house_lights_off_cuts_to_every_effect_on_the_next_beat():
         show.update(frame(), True, 0.03)  # the beat: no fade at all
         assert not show.house_waiting
         for a in (1, 17, 33, 49, 65, 81, 97):
-            if effect == "Strobe":
-                assert u.get(a + 4) == STROBE_VALUE
-            else:
-                assert min(u.get(a + ch) for ch in (1, 2, 3)) == 0  # pure colour
+            assert min(u.get(a + ch) for ch in (1, 2, 3)) == 0  # pure colour
 
 
 def test_house_lights_back_on_before_the_beat_stay_white():
