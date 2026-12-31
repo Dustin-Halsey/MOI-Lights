@@ -11,6 +11,8 @@ Effects
 - Chase:  each beat lights the next fixture along the row.
 - Bass:   brightness follows the bass level, colour drifts with beats.
 - Strobe: like Pulse, but strobes on big hits (very loud bass).
+- Solid:  every light holds the same colour at steady full brightness, and
+          all jump together to the next colour on each beat.
 
 Idle: when no music is playing (no audio, or level below MUSIC_RMS) for
 IDLE_DELAY seconds, the lights fade to full white over IDLE_FADE_IN
@@ -26,12 +28,15 @@ from .beat import AudioFrame
 from .dmx import (CH_BLUE, CH_DIMMER, CH_GREEN, CH_MODE, CH_RED, CH_SPEED,
                   CH_STROBE, Universe, build_fixtures)
 
-EFFECTS = ("Pulse", "Chase", "Bass", "Strobe")
+EFFECTS = ("Pulse", "Chase", "Bass", "Strobe", "Solid")
 
 HUE_STEP = 0.13          # colour wheel step per beat
 FLASH_DECAY = 6.0        # per second; higher = shorter flash
 FLOOR = 0.08             # minimum brightness between beats (0..1)
 STROBE_BASS = 0.95       # bass level (0..1, auto-gained) counted as a big hit
+# Hues (0..1) the Solid effect steps through, one per beat. Neighbours are far
+# apart on the colour wheel so that every change is obvious.
+SOLID_HUES = (0.0, 0.62, 0.14, 0.83, 0.36, 0.06, 0.5, 0.75)
 STROBE_VALUE = 200       # CH5 value used for strobe hits
 
 MUSIC_RMS = 0.005        # input level above this counts as music playing
@@ -54,6 +59,7 @@ class LightShow:
         self.hue = 0.0
         self.flash = [0.0] * len(self.addresses)
         self.chase_pos = -1
+        self.solid_pos = 0        # index into SOLID_HUES
         self.strobe_time = 0.0
         self.enabled = True
         self.idle_mix = 1.0       # 0 = effect, 1 = full white (start white)
@@ -81,6 +87,7 @@ class LightShow:
 
         if beat:
             self.hue = (self.hue + HUE_STEP) % 1.0
+            self.solid_pos = (self.solid_pos + 1) % len(SOLID_HUES)
             if self.effect == "Chase":
                 self.chase_pos = (self.chase_pos + 1) % n
                 self.flash[self.chase_pos] = 1.0
@@ -101,6 +108,9 @@ class LightShow:
             elif self.effect == "Chase":
                 level = FLOOR + (1 - FLOOR) * self.flash[i]
                 hue = self.hue
+            elif self.effect == "Solid":
+                level = 1.0
+                hue = SOLID_HUES[self.solid_pos]
             else:
                 level = FLOOR + (1 - FLOOR) * self.flash[i]
                 hue = self.hue + i * 0.03

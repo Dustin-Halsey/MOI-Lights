@@ -95,8 +95,8 @@ speakers --loopback--> audio.py --blocks--> beat.py --AudioFrame--> show.py --> 
    **beat tracker** then turns the onsets into a steady beat. It locks to the
    tempo, predicts each next beat, fills in missed beats, ignores off-beat hits,
    and re-locks a few seconds after a song or tempo change.
-3. `show.py` turns beats and bass level into channel values with one of four
-   effects (Pulse, Chase, Bass, Strobe). It fades to full white after 3 s with
+3. `show.py` turns beats and bass level into channel values with one of five
+   effects (Pulse, Chase, Bass, Strobe, Solid). It fades to full white after 3 s with
    no music.
 4. `dmx_output.py` sends the 512-channel universe to the adapter at about
    20–30 frames per second.

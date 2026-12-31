@@ -98,3 +98,21 @@ def test_music_returning_fades_back_to_effect():
     assert is_full_white(u)
     run_for(show, 0.6, frame())
     assert not show.idle and not is_full_white(u)
+
+
+def test_solid_changes_all_lights_together_on_each_beat():
+    u = Universe()
+    show = playing_show(u)
+    show.effect = "Solid"
+    show.update(frame(), False, 0.03)
+    last = None
+    for _ in range(20):
+        show.update(frame(), True, 0.03)
+        looks = {tuple(u.get(a + ch) for ch in range(7))
+                 for a in (1, 17, 33, 49, 65, 81, 97)}
+        assert len(looks) == 1                # every light identical
+        look = looks.pop()
+        assert look[0] == 255 and look != last
+        run_for(show, 0.5, frame(bass=0.1))   # holds steady between beats
+        assert tuple(u.get(1 + ch) for ch in range(7)) == look
+        last = look
